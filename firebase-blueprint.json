@@ -1,0 +1,127 @@
+{
+  "entities": {
+    "FacebookPage": {
+      "title": "FacebookPage",
+      "description": "Tracked Facebook Page metadata without storing access tokens.",
+      "type": "object",
+      "properties": {
+        "pageId": { "type": "string", "maxLength": 64 },
+        "pageName": { "type": "string", "maxLength": 255 },
+        "pageUrl": { "type": "string", "maxLength": 512 },
+        "isActive": { "type": "boolean" },
+        "lastSyncAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pageId", "pageName", "pageUrl", "isActive", "createdAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Deduplicated Facebook post (1 Post ID = 1 doc) storing media URLs only.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128 },
+        "pageId": { "type": "string", "maxLength": 64 },
+        "message": { "type": "string", "maxLength": 10000 },
+        "createdTime": { "type": "string", "format": "date-time" },
+        "postType": {
+          "type": "string",
+          "enum": ["text", "photo", "video", "reels", "link", "shared", "unknown"]
+        },
+        "permalinkUrl": { "type": "string", "maxLength": 1024 },
+        "mediaUrl": { "type": "string", "maxLength": 1024 },
+        "categoryId": { "type": "string", "maxLength": 32 },
+        "aiSummary": { "type": "string", "maxLength": 1000 },
+        "analyzed": { "type": "boolean" },
+        "analysisStatus": {
+          "type": "string",
+          "enum": ["pending", "processing", "completed", "failed"]
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "pageId", "createdTime", "postType", "permalinkUrl", "analyzed", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Content topic category definition.",
+      "type": "object",
+      "properties": {
+        "categoryId": { "type": "string", "maxLength": 32 },
+        "categoryName": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["categoryId", "categoryName", "description"]
+    },
+    "DailyStat": {
+      "title": "DailyStat",
+      "description": "Pre-aggregated daily post counts for Spark Plan read optimization.",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "totalPosts": { "type": "number" },
+        "textPosts": { "type": "number" },
+        "photoPosts": { "type": "number" },
+        "videoPosts": { "type": "number" },
+        "reelsPosts": { "type": "number" },
+        "linkPosts": { "type": "number" },
+        "sharedPosts": { "type": "number" },
+        "unknownPosts": { "type": "number" }
+      },
+      "required": ["date", "totalPosts"]
+    },
+    "MonthlyStat": {
+      "title": "MonthlyStat",
+      "description": "Pre-aggregated monthly post, type, and category summaries.",
+      "type": "object",
+      "properties": {
+        "month": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" },
+        "totalPosts": { "type": "number" },
+        "postTypeSummary": { "type": "object" },
+        "categorySummary": { "type": "object" }
+      },
+      "required": ["month", "totalPosts", "postTypeSummary", "categorySummary"]
+    },
+    "SyncLog": {
+      "title": "SyncLog",
+      "description": "Page sync execution audit log (retained up to 90 days by Backend).",
+      "type": "object",
+      "properties": {
+        "pageId": { "type": "string", "maxLength": 64 },
+        "syncStatus": {
+          "type": "string",
+          "enum": ["success", "partial", "failed", "mock_only"]
+        },
+        "newPosts": { "type": "number" },
+        "updatedPosts": { "type": "number" },
+        "errorMessage": { "type": "string", "maxLength": 1000 },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pageId", "syncStatus", "newPosts", "updatedPosts", "syncedAt"]
+    }
+  },
+  "firestore": {
+    "/facebook_pages/{pageId}": {
+      "schema": { "$ref": "#/entities/FacebookPage" },
+      "description": "Tracked Facebook Pages"
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Deduplicated posts (12-month retention by Backend)"
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Topic categories"
+    },
+    "/daily_stats/{date}": {
+      "schema": { "$ref": "#/entities/DailyStat" },
+      "description": "Daily summary statistics for Dashboard"
+    },
+    "/monthly_stats/{month}": {
+      "schema": { "$ref": "#/entities/MonthlyStat" },
+      "description": "Monthly summary statistics for Dashboard"
+    },
+    "/sync_logs/{logId}": {
+      "schema": { "$ref": "#/entities/SyncLog" },
+      "description": "Sync audit logs (90-day retention by Backend)"
+    }
+  }
+}

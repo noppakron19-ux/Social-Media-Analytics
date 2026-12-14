@@ -1,0 +1,6 @@
+{
+  "name": "Social Media Analytics",
+  "description": "ระบบรวบรวม วิเคราะห์ และสรุปข้อมูลโพสต์จาก Facebook Pages พร้อมระบบจำแนกประเภทโพสต์และวิเคราะห์หัวข้อ",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

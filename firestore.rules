@@ -1,0 +1,48 @@
+rules_version = '2';
+
+// Hardened Firestore Security Rules for Social Media Analytics (Spark Plan)
+// Architecture: Java Spring Boot Backend handles privileged writes via Admin SDK.
+// Client direct writes are denied to prevent unauthorized quota consumption or tampering.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    match /facebook_pages/{pageId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /posts/{postId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /categories/{categoryId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /daily_stats/{dateId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /monthly_stats/{monthId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /sync_logs/{logId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // Default deny for any undeclared collections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
