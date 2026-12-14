@@ -1,14 +1,14 @@
-import { CalendarDays, Menu, ShieldCheck, UserCircle2 } from 'lucide-react';
+import { CalendarDays, Database, Menu } from 'lucide-react';
 import { MenuSection } from '../types/analytics';
 import { MOCK_TODAY_DATE } from '../data/mockData';
-import { AuthSessionState } from '../services/authService';
+import { hasFirebaseConfig } from '../services/firebase';
 import { formatThaiDate } from '../services/postAnalyzer';
 
 interface TopbarProps {
   activeMenu: MenuSection;
   onOpenMobileMenu: () => void;
   onNavigate: (menu: MenuSection) => void;
-  authSession: AuthSessionState;
+  isUsingLiveFirestore: boolean;
 }
 
 const MENU_TITLES: Record<MenuSection, { title: string; subtitle: string }> = {
@@ -34,7 +34,7 @@ const MENU_TITLES: Record<MenuSection, { title: string; subtitle: string }> = {
   },
   settings: {
     title: 'ตั้งค่าระบบและ Firebase BaaS',
-    subtitle: 'จัดการ Firebase Authentication, Cloud Firestore (Spark Plan) และโครงสร้างเชื่อมต่อในอนาคต',
+    subtitle: 'จัดการ Cloud Firestore (Spark Plan), Caching และโครงสร้างเชื่อมต่อในอนาคต',
   },
 };
 
@@ -42,9 +42,10 @@ export default function Topbar({
   activeMenu,
   onOpenMobileMenu,
   onNavigate,
-  authSession,
+  isUsingLiveFirestore,
 }: TopbarProps) {
   const current = MENU_TITLES[activeMenu];
+  const hasConfig = hasFirebaseConfig();
 
   return (
     <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-slate-200 no-print">
@@ -73,26 +74,24 @@ export default function Topbar({
             type="button"
             onClick={() => onNavigate('settings')}
             className="hidden xl:inline-flex items-center gap-1.5 text-xs text-slate-600 hover:text-blue-700 transition-colors whitespace-nowrap"
-            title="จัดการสถานะ Firebase Authentication และการเชื่อมต่อ"
+            title="ตรวจสอบสถานะการเชื่อมต่อ Firebase Cloud Firestore"
           >
-            {authSession.isAuthenticated ? (
-              <>
-                <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                <span className="font-medium text-slate-800">
-                  {authSession.email ?? authSession.displayName}
-                </span>
-                <span className="text-slate-400">({authSession.role ?? 'viewer'})</span>
-              </>
-            ) : (
-              <>
-                <UserCircle2 className="h-4 w-4 text-slate-400" />
-                <span>
-                  {authSession.isFirebaseAuthAvailable
-                    ? 'ยังไม่เข้าสู่ระบบ Firebase'
-                    : 'โหมด Mock Data'}
-                </span>
-              </>
-            )}
+            <Database
+              className={`h-4 w-4 ${
+                isUsingLiveFirestore
+                  ? 'text-emerald-600'
+                  : hasConfig
+                    ? 'text-blue-600'
+                    : 'text-slate-400'
+              }`}
+            />
+            <span>
+              {isUsingLiveFirestore
+                ? 'Cloud Firestore (Live)'
+                : hasConfig
+                  ? 'Firestore พร้อมใช้ (Mock Preview)'
+                  : 'โหมด Mock Data'}
+            </span>
           </button>
 
           <div className="hidden md:flex items-center gap-2 text-xs text-slate-600 whitespace-nowrap">

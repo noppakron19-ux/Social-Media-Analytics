@@ -30,12 +30,7 @@ import {
   SyncLog,
   SystemSettings,
 } from './types/analytics';
-import {
-  AuthSessionState,
-  subscribeToAuthSession,
-  UNAUTHENTICATED_SESSION,
-} from './services/authService';
-import { testFirestoreConnection } from './services/firebase';
+import { hasFirebaseConfig, testFirestoreConnection } from './services/firebase';
 import {
   clearFirestoreMemoryCache,
   deleteFacebookPageFromFirestore,
@@ -86,9 +81,6 @@ export default function App() {
   const [reportsHistory, setReportsHistory] =
     useState<AnalysisReport[]>(INITIAL_REPORTS);
   const [settings, setSettings] = useState<SystemSettings>(INITIAL_SETTINGS);
-  const [authSession, setAuthSession] = useState<AuthSessionState>(
-    UNAUTHENTICATED_SESSION
-  );
 
   const [liveDailyStats, setLiveDailyStats] = useState<DailyStat[] | null>(null);
   const [liveMonthlyStats, setLiveMonthlyStats] = useState<MonthlyStat[] | null>(
@@ -105,10 +97,6 @@ export default function App() {
 
   useEffect(() => {
     void testFirestoreConnection();
-    const unsubscribe = subscribeToAuthSession((session) => {
-      setAuthSession(session);
-    });
-    return unsubscribe;
   }, []);
 
   const loadFromFirestore = useCallback(
@@ -193,8 +181,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!authSession.authReady) return;
-    if (!authSession.isAuthenticated) {
+    if (!hasFirebaseConfig()) {
       setIsUsingLiveFirestore(false);
       setLiveDailyStats(null);
       setLiveMonthlyStats(null);
@@ -204,17 +191,9 @@ export default function App() {
       return;
     }
     void loadFromFirestore(settings.enableMemoryCache);
-  }, [
-    authSession.authReady,
-    authSession.isAuthenticated,
-    authSession.uid,
-    settings.enableMemoryCache,
-    loadFromFirestore,
-  ]);
+  }, [settings.enableMemoryCache, loadFromFirestore]);
 
-  const canWriteFirestore =
-    authSession.isAuthenticated &&
-    (authSession.role === 'admin' || authSession.role === 'analyst');
+  const canWriteFirestore = hasFirebaseConfig();
 
   const uniquePostCount = useMemo(
     () => deduplicatePostsByPostId(posts).uniquePosts.length,
@@ -393,12 +372,7 @@ export default function App() {
   const handleDeletePage = (id: string) => {
     const target = pages.find((p) => p.id === id);
     setPages((prev) => prev.filter((p) => p.id !== id));
-    if (
-      authSession.isAuthenticated &&
-      authSession.role === 'admin' &&
-      isUsingLiveFirestore &&
-      target
-    ) {
+    if (canWriteFirestore && isUsingLiveFirestore && target) {
       void deleteFacebookPageFromFirestore(target.pageId);
     }
   };
@@ -460,7 +434,7 @@ export default function App() {
           activeMenu={activeMenu}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onNavigate={setActiveMenu}
-          authSession={authSession}
+          isUsingLiveFirestore={isUsingLiveFirestore}
         />
 
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1380px] w-full mx-auto">
@@ -524,7 +498,6 @@ export default function App() {
             <SettingsView
               settings={settings}
               onSaveSettings={handleSaveSettings}
-              authSession={authSession}
               mockPostsCount={uniquePostCount}
               mockPagesCount={pages.length}
               mockLastSyncAt={latestMockSyncAt}

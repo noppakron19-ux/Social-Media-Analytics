@@ -38,7 +38,6 @@ import {
   FirestoreSyncLogDoc,
 } from '../types/firestore';
 import {
-  getFirebaseAuth,
   getFirestoreDb,
   getPublicFirebaseConfig,
   handleFirestoreError,
@@ -873,7 +872,6 @@ export async function checkFirebaseUsageStatus(): Promise<FirebaseUsageStatus> {
   const isConfigured = hasFirebaseConfig();
   const cfg = getPublicFirebaseConfig();
   const db = getFirestoreDb();
-  const auth = getFirebaseAuth();
 
   if (!isConfigured || !cfg || !db) {
     return {
@@ -889,23 +887,6 @@ export async function checkFirebaseUsageStatus(): Promise<FirebaseUsageStatus> {
       lastFirestoreSyncAt: null,
       reasonIfUnavailable:
         'ยังไม่ได้ตั้งค่า Firebase Credentials — ระบบทำงานในโหมด Mock Data และไม่จำลองตัวเลขจาก Firestore',
-    };
-  }
-
-  if (auth && !auth.currentUser) {
-    return {
-      isConnected: false,
-      isAuthConfigured: true,
-      dataSourceMode: 'mock_data',
-      planTarget: 'Spark Plan (Free)',
-      projectId: cfg.projectId,
-      lastCheckedAt: checkedAt,
-      storedDocumentsCount: null,
-      totalPostsInFirestore: null,
-      connectedPagesInFirestore: null,
-      lastFirestoreSyncAt: null,
-      reasonIfUnavailable:
-        `เชื่อมต่อโปรเจกต์ ${cfg.projectId} แล้ว แต่ยังไม่ได้เข้าสู่ระบบ Firebase Authentication (กรุณาเข้าสู่ระบบด้วย Google เพื่ออ่านข้อมูลจริงจาก Firestore)`,
     };
   }
 

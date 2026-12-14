@@ -1,21 +1,5 @@
 {
   "entities": {
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Authenticated user profile and RBAC role stored in Firestore users/{userId}.",
-      "type": "object",
-      "properties": {
-        "uid": { "type": "string", "maxLength": 128 },
-        "email": { "type": "string", "maxLength": 255 },
-        "displayName": { "type": "string", "maxLength": 120 },
-        "role": {
-          "type": "string",
-          "enum": ["admin", "analyst", "viewer"]
-        },
-        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
-      },
-      "required": ["uid", "email", "displayName", "role", "createdAt"]
-    },
     "FacebookPage": {
       "title": "FacebookPage",
       "description": "Tracked Facebook Page metadata without storing access tokens.",
@@ -142,10 +126,6 @@
     }
   },
   "firestore": {
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "User profiles and RBAC roles (admin, analyst, viewer) with strict PII isolation"
-    },
     "/facebook_pages/{pageId}": {
       "schema": { "$ref": "#/entities/FacebookPage" },
       "description": "Tracked Facebook Pages"

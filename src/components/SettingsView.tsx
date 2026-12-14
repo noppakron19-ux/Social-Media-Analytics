@@ -8,8 +8,6 @@ import {
   Facebook,
   Globe,
   HardDrive,
-  KeyRound,
-  LogOut,
   RefreshCw,
   Server,
   ShieldCheck,
@@ -22,15 +20,10 @@ import {
   REQUIRED_COMPOSITE_INDEXES,
 } from '../types/firestore';
 import {
-  AuthSessionState,
-  signInWithEmail,
-  signInWithGoogle,
-  signOutFirebase,
-} from '../services/authService';
-import {
   getEnvStatusChecklist,
   getFirebaseConfigSource,
   getPublicFirebaseConfig,
+  hasFirebaseConfig,
 } from '../services/firebase';
 import {
   checkFirebaseUsageStatus,
@@ -43,7 +36,6 @@ import { formatNumber, formatThaiDate } from '../services/postAnalyzer';
 interface SettingsViewProps {
   settings: SystemSettings;
   onSaveSettings: (next: SystemSettings) => void;
-  authSession: AuthSessionState;
   mockPostsCount: number;
   mockPagesCount: number;
   mockLastSyncAt: string | null;
@@ -78,15 +70,11 @@ const FIRESTORE_COLLECTION_SPEC = `// Firebase Cloud Firestore Collections (Spar
    - month, totalPosts, postTypeSummary, categorySummary
 
 7. sync_logs/{logId}
-   - pageId, syncStatus, newPosts, updatedPosts, errorMessage, syncedAt
-
-8. users/{uid}  // RBAC Role & User Profile (admin / analyst / viewer)
-   - uid, email, displayName, role, createdAt`;
+   - pageId, syncStatus, newPosts, updatedPosts, errorMessage, syncedAt`;
 
 export default function SettingsView({
   settings,
   onSaveSettings,
-  authSession,
   mockPostsCount,
   mockPagesCount,
   mockLastSyncAt,
@@ -99,10 +87,6 @@ export default function SettingsView({
   const [usage, setUsage] = useState<FirebaseUsageStatus | null>(null);
   const [checkingUsage, setCheckingUsage] = useState(false);
 
-  const [emailInput, setEmailInput] = useState('');
-  const [passwordInput, setPasswordInput] = useState('');
-  const [authLoading, setAuthLoading] = useState(false);
-  const [authFeedback, setAuthFeedback] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [seedFeedback, setSeedFeedback] = useState<string | null>(null);
   const [cacheEntries, setCacheEntries] = useState(
@@ -112,6 +96,7 @@ export default function SettingsView({
   const envChecklist = getEnvStatusChecklist();
   const configSource = getFirebaseConfigSource();
   const activeFirebaseConfig = getPublicFirebaseConfig();
+  const canSeed = hasFirebaseConfig();
 
   const runUsageCheck = async () => {
     setCheckingUsage(true);
@@ -126,46 +111,13 @@ export default function SettingsView({
 
   useEffect(() => {
     void runUsageCheck();
-  }, [authSession.isAuthenticated, authSession.uid]);
+  }, []);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     onSaveSettings(form);
     setSaved(true);
     setTimeout(() => setSaved(false), 2500);
-  };
-
-  const handleGoogleLogin = async () => {
-    setAuthLoading(true);
-    setAuthFeedback(null);
-    const res = await signInWithGoogle();
-    if (!res.ok && res.error) {
-      setAuthFeedback(res.error);
-    }
-    setAuthLoading(false);
-  };
-
-  const handleEmailLogin = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!emailInput.trim() || !passwordInput) return;
-    setAuthLoading(true);
-    setAuthFeedback(null);
-    const res = await signInWithEmail(emailInput.trim(), passwordInput);
-    if (!res.ok && res.error) {
-      setAuthFeedback(res.error);
-    } else {
-      setPasswordInput('');
-    }
-    setAuthLoading(false);
-  };
-
-  const handleSignOut = async () => {
-    setAuthLoading(true);
-    setAuthFeedback(null);
-    await signOutFirebase();
-    clearFirestoreMemoryCache();
-    setCacheEntries(0);
-    setAuthLoading(false);
   };
 
   const handleSeedClick = async () => {
@@ -187,9 +139,6 @@ export default function SettingsView({
       setSeeding(false);
     }
   };
-
-  const canSeed =
-    authSession.isAuthenticated && authSession.role === 'admin';
 
   return (
     <div className="space-y-6">
@@ -234,7 +183,7 @@ export default function SettingsView({
               type="button"
               onClick={() => {
                 void runUsageCheck();
-                if (authSession.isAuthenticated) {
+                if (hasFirebaseConfig()) {
                   void onRefreshFirestore();
                 }
               }}
@@ -267,7 +216,7 @@ export default function SettingsView({
                     activeFirebaseConfig?.databaseId ?? '(default)'
                   })`
                 : activeFirebaseConfig
-                  ? `พร้อมเชื่อมต่อ Firebase Project: ${activeFirebaseConfig.projectId} — กรุณาเข้าสู่ระบบ Firebase Authentication ด้านล่าง`
+                  ? `กำลังเชื่อมต่อ Firebase Project: ${activeFirebaseConfig.projectId}`
                   : 'ยังไม่ได้เชื่อมต่อ Firebase Cloud Firestore — ระบบกำลังแสดงผลด้วย Mock Data'}
             </div>
             {!usage?.isConnected && (
@@ -299,7 +248,7 @@ export default function SettingsView({
                 usage?.isConnected ? 'text-emerald-700' : 'text-amber-700'
               }`}
             >
-              {usage?.isConnected ? 'เชื่อมต่อแล้ว (Connected)' : 'รอการเข้าสู่ระบบ / เชื่อมต่อ'}
+              {usage?.isConnected ? 'เชื่อมต่อแล้ว (Connected)' : 'รอการเชื่อมต่อ'}
             </span>
             <span className="mt-1 block text-[11px] text-slate-500 font-mono truncate">
               Project: {activeFirebaseConfig?.projectId ?? '-'}
@@ -329,7 +278,7 @@ export default function SettingsView({
             <span className="mt-1 block text-[11px] text-slate-500">
               {usage?.isConnected
                 ? 'นับรวมจาก Collections หลักด้วย getCountFromServer'
-                : 'ต้องเข้าสู่ระบบ Firebase ก่อนจึงจะอ่านจำนวนเอกสารได้'}
+                : 'ไม่สามารถอ่านจำนวนเอกสารจาก Firestore ได้'}
             </span>
           </div>
 
@@ -377,135 +326,54 @@ export default function SettingsView({
         </div>
       </section>
 
-      {/* Firebase Authentication & Environment Checklist */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
-            <div className="flex items-center gap-2">
-              <KeyRound className="h-4.5 w-4.5 text-blue-600" />
-              <h2 className="font-display text-base font-semibold text-slate-900">
-                Firebase Authentication (Google Login พร้อมใช้งาน)
-              </h2>
-            </div>
-            <span className="text-xs font-medium text-slate-500">
-              {authSession.isAuthenticated
-                ? `Role: ${authSession.role ?? 'viewer'}`
-                : authSession.isFirebaseAuthAvailable
-                  ? 'พร้อมเข้าสู่ระบบ'
-                  : 'ยังไม่ตั้งค่า SDK'}
-            </span>
-          </div>
-
-          {!authSession.isFirebaseAuthAvailable ? (
-            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
-              ยังไม่พบ Firebase Config จึงปิดปุ่มเข้าสู่ระบบไว้
-            </div>
-          ) : authSession.isAuthenticated ? (
-            <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-4">
-              <div className="text-xs space-y-1 min-w-0">
-                <div className="font-semibold text-emerald-900 truncate">
-                  เข้าสู่ระบบแล้ว: {authSession.displayName}
-                </div>
-                <div className="text-emerald-800 font-mono truncate">
-                  UID: {authSession.uid} · สิทธิ์: {authSession.role ?? 'viewer'}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                disabled={authLoading}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                ออกจากระบบ
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <button
-                type="button"
-                onClick={() => void handleGoogleLogin()}
-                disabled={authLoading}
-                className="w-full h-10 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50"
-              >
-                เข้าสู่ระบบด้วย Google (แนะนำ — พร้อมใช้งานทันที)
-              </button>
-
-              <form onSubmit={handleEmailLogin} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                <input
-                  type="email"
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="อีเมลผู้ใช้ Firebase"
-                  className="sm:col-span-5 h-9 px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-blue-600"
-                />
-                <input
-                  type="password"
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="รหัสผ่าน"
-                  className="sm:col-span-4 h-9 px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-blue-600"
-                />
-                <button
-                  type="submit"
-                  disabled={authLoading}
-                  className="sm:col-span-3 h-9 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"
-                >
-                  เข้าสู่ระบบ
-                </button>
-              </form>
-              <p className="text-[11px] text-slate-500">
-                หมายเหตุ: การเข้าสู่ระบบด้วย Email/Password ต้องเปิดใช้งาน Provider ใน Firebase Authentication Console ก่อน
-              </p>
-            </div>
-          )}
-
-          {authFeedback && (
-            <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
-              {authFeedback}
-            </p>
-          )}
-        </div>
-
-        {/* Config & Vercel Checklist */}
-        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
-          <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+      {/* Firebase Config & Vercel Environment Checklist */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+          <div className="flex items-center gap-2">
             <Globe className="h-4.5 w-4.5 text-blue-600" />
             <h2 className="font-display text-base font-semibold text-slate-900">
               สถานะ Firebase Config &amp; Vercel Environment
             </h2>
           </div>
-
-          <div className="divide-y divide-slate-100 text-xs">
-            {envChecklist.map((item) => (
-              <div
-                key={item.key}
-                className="py-2 flex items-center justify-between gap-2"
-              >
-                <span className="font-mono text-slate-800">{item.key}</span>
-                <span
-                  className={`inline-flex items-center gap-1 font-medium ${
-                    item.present ? 'text-emerald-700' : 'text-slate-400'
-                  }`}
-                >
-                  {item.present ? (
-                    <>
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {item.fromFallback ? 'พร้อมใช้ (Applet Config)' : 'ตั้งค่าแล้ว (Env)'}
-                    </>
-                  ) : (
-                    'ยังไม่ได้ตั้งค่า'
-                  )}
-                </span>
-              </div>
-            ))}
-          </div>
-
-          <p className="text-[11px] text-slate-500 leading-relaxed pt-1 border-t border-slate-100">
-            โปรเจกต์ปัจจุบัน: <span className="font-mono">{activeFirebaseConfig?.projectId ?? '-'}</span> ·
-            Database: <span className="font-mono">{activeFirebaseConfig?.databaseId ?? '(default)'}</span>
-          </p>
+          <span className="text-xs text-slate-500">
+            โหมดปัจจุบัน: เชื่อมต่อ Firestore โดยตรง (ยังไม่ได้เปิดใช้ Authentication)
+          </span>
         </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+          {envChecklist.map((item) => (
+            <div
+              key={item.key}
+              className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1"
+            >
+              <div className="font-mono text-[11px] text-slate-800 truncate">
+                {item.key}
+              </div>
+              <div
+                className={`inline-flex items-center gap-1 font-medium ${
+                  item.present ? 'text-emerald-700' : 'text-slate-400'
+                }`}
+              >
+                {item.present ? (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {item.fromFallback ? 'Applet Config' : 'Env ตั้งค่าแล้ว'}
+                    </span>
+                  </>
+                ) : (
+                  'ยังไม่ได้ตั้งค่า'
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <p className="text-[11px] text-slate-500 leading-relaxed pt-1 border-t border-slate-100">
+          โปรเจกต์ปัจจุบัน: <span className="font-mono">{activeFirebaseConfig?.projectId ?? '-'}</span> ·
+          Database: <span className="font-mono">{activeFirebaseConfig?.databaseId ?? '(default)'}</span> ·
+          ระบบเชื่อมต่อ Cloud Firestore โดยตรงโดยไม่ต้องล็อกอิน (แนะนำให้เปิดใช้ Authentication และจำกัดสิทธิ์ใน <span className="font-mono">firestore.rules</span> ก่อนใช้งานจริงแบบสาธารณะ)
+        </p>
       </section>
 
       <form onSubmit={handleSubmit} className="space-y-6">
@@ -811,7 +679,7 @@ export default function SettingsView({
           <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
             <Database className="h-4.5 w-4.5 text-blue-600" />
             <h3 className="font-display text-base font-semibold text-slate-900">
-              โครงสร้าง Cloud Firestore Collections (8 Collections)
+              โครงสร้าง Cloud Firestore Collections (7 Collections)
             </h3>
           </div>
           <pre className="p-4 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto leading-relaxed max-h-[460px]">

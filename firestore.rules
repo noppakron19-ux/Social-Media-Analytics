@@ -1,11 +1,8 @@
 rules_version = '2';
 
-// Hardened Firestore Security Rules for Social Media Analytics (project: social-media-analyze)
-// - Default-deny catch-all at top level
-// - Strict path variable hardening (isValidId on single-doc get/create/update/delete, not list)
-// - Bootstrapped Admin (Noppakron19@gmail.com with verified email) + /users/{uid} RBAC role lookup
-// - Email verification required for all write operations and RBAC role resolution
-// - Strict schema, size, immutability, and affectedKeys() guards matching firebase-blueprint.json
+// Firestore Security Rules for Social Media Analytics (project: social-media-analyze)
+// Authentication is temporarily disabled per user request; strict schema, size,
+// key allowlists, immutability checks, and path ID validation remain enforced.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -13,7 +10,7 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // === Shared Identity & Validation Primitives ===
+    // === Shared Primitives ===
     function incoming() {
       return request.resource.data;
     }
@@ -22,46 +19,8 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
-    }
-
-    function isBootstrappedAdmin() {
-      return isVerifiedUser()
-        && ('email' in request.auth.token)
-        && request.auth.token.email is string
-        && request.auth.token.email.lower() == 'noppakron19@gmail.com';
-    }
-
-    function userDocExists() {
-      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
-    }
-
-    function userDocRole() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
-    }
-
-    function isAdmin() {
-      return isBootstrappedAdmin()
-        || (isVerifiedUser() && userDocExists() && userDocRole() == 'admin');
-    }
-
-    function isAnalystOrAdmin() {
-      return isBootstrappedAdmin()
-        || (isVerifiedUser() && userDocExists() && (userDocRole() in ['admin', 'analyst']));
-    }
-
-    function isWorkspaceMember() {
-      return isBootstrappedAdmin()
-        || (isVerifiedUser() && userDocExists() && (userDocRole() in ['admin', 'analyst', 'viewer']));
+    function hasValidRequestContext() {
+      return request.time is timestamp;
     }
 
     function isValidId(id) {
@@ -89,16 +48,6 @@ service cloud.firestore {
     }
 
     // === Entity Validation Blueprints (synchronized with firebase-blueprint.json) ===
-    function isValidUserProfile(data) {
-      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt'])
-        && isValidId(data.uid)
-        && data.email is string && data.email.size() <= 255
-        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 120
-        && data.role in ['admin', 'analyst', 'viewer']
-        && isValidDateString(data.createdAt);
-    }
-
     function isValidFacebookPage(data) {
       return data.keys().hasAll(['pageId', 'pageName', 'pageUrl', 'isActive', 'createdAt'])
         && data.keys().hasOnly(['pageId', 'pageName', 'pageUrl', 'isActive', 'lastSyncAt', 'createdAt'])
@@ -207,69 +156,41 @@ service cloud.firestore {
         && isValidDateString(data.syncedAt);
     }
 
-    // === 1. Users & RBAC Roles (strict PII isolation) ===
+    // Users collection remains locked while Authentication is disabled
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(userId)
-        && isVerifiedUser()
-        && isOwner(userId)
-        && isValidUserProfile(incoming())
-        && incoming().uid == userId
-        && (incoming().role == 'viewer' || isBootstrappedAdmin());
-      allow update: if isValidId(userId)
-        && isVerifiedUser()
-        && isValidUserProfile(incoming())
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
-        && (
-          isAdmin()
-          || (
-            isOwner(userId)
-            && incoming().role == existing().role
-            && incoming().email == existing().email
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName'])
-          )
-        );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow read, write: if false;
     }
 
-    // === 2. Tracked Facebook Pages ===
+    // === 1. Tracked Facebook Pages ===
     match /facebook_pages/{pageId} {
-      allow get: if isValidId(pageId) && isWorkspaceMember();
-      allow list: if isWorkspaceMember();
+      allow get: if isValidId(pageId);
+      allow list: if hasValidRequestContext();
       allow create: if isValidId(pageId)
-        && isAnalystOrAdmin()
         && isValidFacebookPage(incoming())
         && incoming().pageId == pageId;
       allow update: if isValidId(pageId)
-        && isAnalystOrAdmin()
         && isValidFacebookPage(incoming())
         && incoming().pageId == existing().pageId
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['pageName', 'pageUrl', 'isActive', 'lastSyncAt']);
-      allow delete: if isValidId(pageId) && isAdmin();
+      allow delete: if isValidId(pageId);
     }
 
-    // === 3. Deduplicated Posts ===
+    // === 2. Deduplicated Posts ===
     match /posts/{postId} {
-      allow get: if isValidId(postId) && isWorkspaceMember();
-      allow list: if isWorkspaceMember();
+      allow get: if isValidId(postId);
+      allow list: if hasValidRequestContext();
       allow create: if isValidId(postId)
-        && isAnalystOrAdmin()
         && isValidPost(incoming())
         && incoming().postId == postId;
       allow update: if isValidId(postId)
-        && isAnalystOrAdmin()
         && isValidPost(incoming())
         && incoming().postId == existing().postId
         && incoming().pageId == existing().pageId
         && incoming().createdTime == existing().createdTime
         && (
-          // Action: AI analysis result merge update
           incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'analyzed', 'analysisStatus', 'updatedAt'])
           ||
-          // Action: Post content/engagement sync update (or admin maintenance)
           incoming().diff(existing()).affectedKeys().hasOnly([
             'message',
             'postType',
@@ -284,82 +205,73 @@ service cloud.firestore {
             'updatedAt'
           ])
         );
-      allow delete: if isValidId(postId) && isAdmin();
+      allow delete: if false;
     }
 
-    // === 4. Categories Taxonomy ===
+    // === 3. Categories Taxonomy ===
     match /categories/{categoryId} {
-      allow get: if isValidId(categoryId) && isWorkspaceMember();
-      allow list: if isWorkspaceMember();
+      allow get: if isValidId(categoryId);
+      allow list: if hasValidRequestContext();
       allow create: if isValidId(categoryId)
-        && isAdmin()
         && isValidCategory(incoming())
         && incoming().categoryId == categoryId;
       allow update: if isValidId(categoryId)
-        && isAdmin()
         && isValidCategory(incoming())
         && incoming().categoryId == existing().categoryId
         && incoming().diff(existing()).affectedKeys().hasOnly(['categoryName', 'description']);
-      allow delete: if isValidId(categoryId) && isAdmin();
+      allow delete: if false;
     }
 
-    // === 5. AI Post Analysis ===
+    // === 4. AI Post Analysis ===
     match /post_analysis/{postId} {
-      allow get: if isValidId(postId) && isWorkspaceMember();
-      allow list: if isWorkspaceMember();
+      allow get: if isValidId(postId);
+      allow list: if hasValidRequestContext();
       allow create: if isValidId(postId)
-        && isAnalystOrAdmin()
         && isValidPostAnalysis(incoming())
         && incoming().postId == postId;
       allow update: if isValidId(postId)
-        && isAnalystOrAdmin()
         && isValidPostAnalysis(incoming())
         && incoming().postId == existing().postId
         && incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'aiSummary', 'keywords', 'analyzedAt']);
-      allow delete: if isValidId(postId) && isAdmin();
+      allow delete: if false;
     }
 
-    // === 6. Pre-Aggregated Daily Stats ===
+    // === 5. Pre-Aggregated Daily Stats ===
     match /daily_stats/{dateId} {
-      allow get: if isValidId(dateId) && isWorkspaceMember();
-      allow list: if isWorkspaceMember();
+      allow get: if isValidId(dateId);
+      allow list: if hasValidRequestContext();
       allow create: if isValidId(dateId)
-        && isAnalystOrAdmin()
         && isValidDailyStat(incoming())
         && incoming().date == dateId;
       allow update: if isValidId(dateId)
-        && isAnalystOrAdmin()
         && isValidDailyStat(incoming())
         && incoming().date == existing().date
         && incoming().diff(existing()).affectedKeys().hasOnly(['totalPosts', 'postTypeSummary', 'categorySummary']);
-      allow delete: if isValidId(dateId) && isAdmin();
+      allow delete: if false;
     }
 
-    // === 7. Pre-Aggregated Monthly Stats ===
+    // === 6. Pre-Aggregated Monthly Stats ===
     match /monthly_stats/{monthId} {
-      allow get: if isValidId(monthId) && isWorkspaceMember();
-      allow list: if isWorkspaceMember();
+      allow get: if isValidId(monthId);
+      allow list: if hasValidRequestContext();
       allow create: if isValidId(monthId)
-        && isAnalystOrAdmin()
         && isValidMonthlyStat(incoming())
         && incoming().month == monthId;
       allow update: if isValidId(monthId)
-        && isAnalystOrAdmin()
         && isValidMonthlyStat(incoming())
         && incoming().month == existing().month
         && incoming().diff(existing()).affectedKeys().hasOnly(['totalPosts', 'postTypeSummary', 'categorySummary']);
-      allow delete: if isValidId(monthId) && isAdmin();
+      allow delete: if false;
     }
 
-    // === 8. Sync Audit Logs (Append-Only for analysts/admins, immutable after creation) ===
+    // === 7. Sync Audit Logs (Append-Only) ===
     match /sync_logs/{logId} {
-      allow get: if isValidId(logId) && isWorkspaceMember();
-      allow list: if isWorkspaceMember();
+      allow get: if isValidId(logId);
+      allow list: if hasValidRequestContext();
       allow create: if isValidId(logId)
-        && isAnalystOrAdmin()
         && isValidSyncLog(incoming());
       allow update: if false;
-      allow delete: if isValidId(logId) && isAdmin();
+      allow delete: if false;
     }
   }
 }

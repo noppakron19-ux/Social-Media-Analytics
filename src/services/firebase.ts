@@ -1,5 +1,4 @@
 import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
-import { Auth, getAuth } from 'firebase/auth';
 import { doc, Firestore, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseAppletConfig from '../../firebase-applet-config.json';
 
@@ -26,17 +25,7 @@ export interface FirestoreErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: Array<{
-      providerId?: string | null;
-      email?: string | null;
-    }>;
-  };
+  authMode: 'unauthenticated';
 }
 
 function readEnvConfig(): PublicFirebaseConfig | null {
@@ -114,7 +103,6 @@ export function hasFirebaseConfig(): boolean {
 
 let cachedApp: FirebaseApp | null = null;
 let cachedDb: Firestore | null = null;
-let cachedAuth: Auth | null = null;
 
 export function getFirebaseApp(): FirebaseApp | null {
   if (cachedApp) return cachedApp;
@@ -147,40 +135,19 @@ export function getFirestoreDb(): Firestore | null {
   return cachedDb;
 }
 
-export function getFirebaseAuth(): Auth | null {
-  if (cachedAuth) return cachedAuth;
-  const app = getFirebaseApp();
-  if (!app) return null;
-
-  cachedAuth = getAuth(app);
-  return cachedAuth;
-}
-
 /**
- * Structured Firestore error wrapper matching error-handling-and-sdk.md.
+ * Structured Firestore error wrapper.
  */
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
-  const auth = getFirebaseAuth();
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth?.currentUser?.uid,
-      email: auth?.currentUser?.email,
-      emailVerified: auth?.currentUser?.emailVerified,
-      isAnonymous: auth?.currentUser?.isAnonymous,
-      tenantId: auth?.currentUser?.tenantId,
-      providerInfo:
-        auth?.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
     operationType,
     path,
+    authMode: 'unauthenticated',
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
