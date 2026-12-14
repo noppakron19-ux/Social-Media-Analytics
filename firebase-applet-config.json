@@ -1,0 +1,12 @@
+{
+  "projectId": "social-media-analyze",
+  "appId": "1:919023668338:web:1a7217668e3ba5a49dc6eb",
+  "apiKey": "AIzaSyAqwU2LNSQaIBUellLrmYTq3822WhOKbpY",
+  "authDomain": "social-media-analyze.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-socialmediaanaly-6c9cc455-c8ae-4f90-9f7a-ddfa63c5f966",
+  "storageBucket": "social-media-analyze.firebasestorage.app",
+  "messagingSenderId": "919023668338",
+  "measurementId": "",
+  "oAuthClientId": "919023668338-snmu73oo9vshtc8tivn7u1r8u5b9844r.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
+}

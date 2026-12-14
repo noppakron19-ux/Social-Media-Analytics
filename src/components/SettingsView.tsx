@@ -14,6 +14,7 @@ import {
   Server,
   ShieldCheck,
   Trash2,
+  UploadCloud,
 } from 'lucide-react';
 import { SystemSettings } from '../types/analytics';
 import {
@@ -26,7 +27,11 @@ import {
   signInWithGoogle,
   signOutFirebase,
 } from '../services/authService';
-import { getEnvStatusChecklist } from '../services/firebase';
+import {
+  getEnvStatusChecklist,
+  getFirebaseConfigSource,
+  getPublicFirebaseConfig,
+} from '../services/firebase';
 import {
   checkFirebaseUsageStatus,
   clearFirestoreMemoryCache,
@@ -42,9 +47,15 @@ interface SettingsViewProps {
   mockPostsCount: number;
   mockPagesCount: number;
   mockLastSyncAt: string | null;
+  isUsingLiveFirestore: boolean;
+  onSeedFirestore: () => Promise<{
+    postsResult: { inserted: number; updated: number; skipped: number };
+    analysesWritten: number;
+  }>;
+  onRefreshFirestore: () => Promise<{ hasData: boolean }>;
 }
 
-const FIRESTORE_COLLECTION_SPEC = `// Firebase Cloud Firestore Collections (7 Collections — Spark Plan / Free Tier)
+const FIRESTORE_COLLECTION_SPEC = `// Firebase Cloud Firestore Collections (Spark Plan / Enterprise Free Tier)
 1. facebook_pages/{pageId}
    - pageId, pageName, pageUrl, isActive, lastSyncAt, createdAt
 
@@ -53,7 +64,6 @@ const FIRESTORE_COLLECTION_SPEC = `// Firebase Cloud Firestore Collections (7 Co
    - permalinkUrl, mediaUrl (URL เท่านั้น ไม่ใช้ Firebase Storage)
    - categoryId, likeCount, commentCount, shareCount
    - analyzed, analysisStatus, updatedAt
-   * Retention Policy: เก็บโพสต์ไม่เกิน 12 เดือน (ไม่ใช้ Firestore TTL)
 
 3. categories/{categoryId}
    - categoryId, categoryName, description
@@ -69,7 +79,9 @@ const FIRESTORE_COLLECTION_SPEC = `// Firebase Cloud Firestore Collections (7 Co
 
 7. sync_logs/{logId}
    - pageId, syncStatus, newPosts, updatedPosts, errorMessage, syncedAt
-   * Retention Policy: เก็บ Log ไม่เกิน 90 วัน`;
+
+8. users/{uid}  // RBAC Role & User Profile (admin / analyst / viewer)
+   - uid, email, displayName, role, createdAt`;
 
 export default function SettingsView({
   settings,
@@ -78,6 +90,9 @@ export default function SettingsView({
   mockPostsCount,
   mockPagesCount,
   mockLastSyncAt,
+  isUsingLiveFirestore,
+  onSeedFirestore,
+  onRefreshFirestore,
 }: SettingsViewProps) {
   const [form, setForm] = useState<SystemSettings>(settings);
   const [saved, setSaved] = useState(false);
@@ -88,9 +103,15 @@ export default function SettingsView({
   const [passwordInput, setPasswordInput] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
   const [authFeedback, setAuthFeedback] = useState<string | null>(null);
-  const [cacheEntries, setCacheEntries] = useState(() => getFirestoreCacheStats().activeEntries);
+  const [seeding, setSeeding] = useState(false);
+  const [seedFeedback, setSeedFeedback] = useState<string | null>(null);
+  const [cacheEntries, setCacheEntries] = useState(
+    () => getFirestoreCacheStats().activeEntries
+  );
 
   const envChecklist = getEnvStatusChecklist();
+  const configSource = getFirebaseConfigSource();
+  const activeFirebaseConfig = getPublicFirebaseConfig();
 
   const runUsageCheck = async () => {
     setCheckingUsage(true);
@@ -147,6 +168,29 @@ export default function SettingsView({
     setAuthLoading(false);
   };
 
+  const handleSeedClick = async () => {
+    setSeeding(true);
+    setSeedFeedback(null);
+    try {
+      const res = await onSeedFirestore();
+      await runUsageCheck();
+      setSeedFeedback(
+        `อัปโหลดข้อมูลลง Firestore (${activeFirebaseConfig?.projectId ?? ''}) สำเร็จ: เพิ่มใหม่ ${res.postsResult.inserted} โพสต์, อัปเดต ${res.postsResult.updated} โพสต์, ข้ามซ้ำ ${res.postsResult.skipped} โพสต์ และบันทึกผลวิเคราะห์ ${res.analysesWritten} รายการ`
+      );
+    } catch (err) {
+      setSeedFeedback(
+        `ไม่สามารถบันทึกข้อมูลขึ้น Firestore ได้: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const canSeed =
+    authSession.isAuthenticated && authSession.role === 'admin';
+
   return (
     <div className="space-y-6">
       {/* Firebase Spark Plan Usage & Connection Monitor */}
@@ -160,10 +204,21 @@ export default function SettingsView({
               </h2>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              สถาปัตยกรรม Firebase BaaS (Frontend บน Vercel + Firestore + Auth) ไม่ใช้ Real-time Listener และไม่จำลองตัวเลข Usage เมื่อยังไม่เชื่อมต่อจริง
+              สถาปัตยกรรม Firebase BaaS ({configSource !== 'none' ? `เชื่อมต่อ Config จาก ${configSource}` : 'ยังไม่พบ Config'}) ไม่ใช้ Real-time Listener และไม่จำลองตัวเลข Usage
             </p>
           </div>
-          <div className="flex items-center gap-2 self-start sm:self-auto">
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {canSeed && (
+              <button
+                type="button"
+                onClick={() => void handleSeedClick()}
+                disabled={seeding}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+              >
+                <UploadCloud className="h-3.5 w-3.5" />
+                {seeding ? 'กำลังซิงค์ข้อมูล...' : 'นำเข้าข้อมูลชุดเริ่มต้นขึ้น Firestore'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -177,7 +232,12 @@ export default function SettingsView({
             </button>
             <button
               type="button"
-              onClick={() => void runUsageCheck()}
+              onClick={() => {
+                void runUsageCheck();
+                if (authSession.isAuthenticated) {
+                  void onRefreshFirestore();
+                }
+              }}
               disabled={checkingUsage}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
@@ -203,17 +263,32 @@ export default function SettingsView({
           <div>
             <div className="font-semibold">
               {usage?.isConnected
-                ? `เชื่อมต่อ Firebase Project: ${usage.projectId} สำเร็จ (Spark Plan)`
-                : 'ยังไม่ได้เชื่อมต่อ Firebase Cloud Firestore — ระบบกำลังแสดงผลด้วย Mock Data'}
+                ? `เชื่อมต่อ Firebase Project: ${usage.projectId} สำเร็จ (Database: ${
+                    activeFirebaseConfig?.databaseId ?? '(default)'
+                  })`
+                : activeFirebaseConfig
+                  ? `พร้อมเชื่อมต่อ Firebase Project: ${activeFirebaseConfig.projectId} — กรุณาเข้าสู่ระบบ Firebase Authentication ด้านล่าง`
+                  : 'ยังไม่ได้เชื่อมต่อ Firebase Cloud Firestore — ระบบกำลังแสดงผลด้วย Mock Data'}
             </div>
             {!usage?.isConnected && (
               <p className="mt-0.5">
                 {usage?.reasonIfUnavailable ??
-                  'ยังไม่พบการตั้งค่า Firebase Credentials (VITE_FIREBASE_*) จึงไม่สามารถดึงจำนวนเอกสารจริงจาก Firestore ได้'}
+                  'ยังไม่พบการตั้งค่า Firebase Credentials จึงไม่สามารถดึงจำนวนเอกสารจริงจาก Firestore ได้'}
+              </p>
+            )}
+            {usage?.isConnected && usage.storedDocumentsCount === 0 && (
+              <p className="mt-0.5">
+                ฐานข้อมูล Firestore ในโปรเจกต์ {usage.projectId} ยังว่างอยู่ (0 เอกสาร) — สามารถกดปุ่ม &quot;นำเข้าข้อมูลชุดเริ่มต้นขึ้น Firestore&quot; ด้านบนเพื่อบันทึกชุดข้อมูลเริ่มต้นได้
               </p>
             )}
           </div>
         </div>
+
+        {seedFeedback && (
+          <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-900">
+            {seedFeedback}
+          </div>
+        )}
 
         {/* Usage Metrics Grid (Never fabricates Firestore numbers!) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -224,17 +299,17 @@ export default function SettingsView({
                 usage?.isConnected ? 'text-emerald-700' : 'text-amber-700'
               }`}
             >
-              {usage?.isConnected ? 'เชื่อมต่อแล้ว (Connected)' : 'ยังไม่ได้เชื่อมต่อ'}
+              {usage?.isConnected ? 'เชื่อมต่อแล้ว (Connected)' : 'รอการเข้าสู่ระบบ / เชื่อมต่อ'}
             </span>
-            <span className="mt-1 block text-[11px] text-slate-500">
-              แผนเป้าหมาย: Firebase Spark Plan (Free Plan)
+            <span className="mt-1 block text-[11px] text-slate-500 font-mono truncate">
+              Project: {activeFirebaseConfig?.projectId ?? '-'}
             </span>
           </div>
 
           <div className="p-4 rounded-lg bg-slate-50 border border-slate-200">
             <span className="text-xs text-slate-500 block">โหมดข้อมูลที่ใช้งาน</span>
             <span className="mt-1 block text-sm font-semibold text-slate-900">
-              {usage?.dataSourceMode === 'firebase_firestore'
+              {isUsingLiveFirestore
                 ? 'Real Data (Firebase Cloud Firestore)'
                 : 'Mock Data (ข้อมูลตัวอย่างในเครื่อง)'}
             </span>
@@ -254,7 +329,7 @@ export default function SettingsView({
             <span className="mt-1 block text-[11px] text-slate-500">
               {usage?.isConnected
                 ? 'นับรวมจาก Collections หลักด้วย getCountFromServer'
-                : 'ต้องเชื่อมต่อและเข้าสู่ระบบ Firebase ก่อนจึงจะอ่านจำนวนเอกสารได้'}
+                : 'ต้องเข้าสู่ระบบ Firebase ก่อนจึงจะอ่านจำนวนเอกสารได้'}
             </span>
           </div>
 
@@ -267,7 +342,7 @@ export default function SettingsView({
                 : 'ไม่สามารถตรวจสอบได้ (Firestore)'}
             </span>
             <span className="mt-1 block text-[11px] text-slate-500 tabular-nums">
-              ข้อมูลในโหมด Mock ปัจจุบัน: {formatNumber(mockPostsCount)} โพสต์
+              ข้อมูลที่แสดงบนหน้าจอตอนนี้: {formatNumber(mockPostsCount)} โพสต์
             </span>
           </div>
 
@@ -280,7 +355,7 @@ export default function SettingsView({
                 : 'ไม่สามารถตรวจสอบได้ (Firestore)'}
             </span>
             <span className="mt-1 block text-[11px] text-slate-500 tabular-nums">
-              ข้อมูลในโหมด Mock ปัจจุบัน: {formatNumber(mockPagesCount)} เพจ
+              ข้อมูลที่แสดงบนหน้าจอตอนนี้: {formatNumber(mockPagesCount)} เพจ
             </span>
           </div>
 
@@ -295,22 +370,21 @@ export default function SettingsView({
             </span>
             <span className="mt-1 block text-[11px] text-slate-500 tabular-nums">
               {mockLastSyncAt
-                ? `อ้างอิงเวลาตัวอย่างใน Mock: ${formatThaiDate(mockLastSyncAt, true)}`
-                : 'ไม่มีข้อมูลเวลาตัวอย่าง'}
+                ? `เวลาซิงค์ล่าสุดในชุดข้อมูล: ${formatThaiDate(mockLastSyncAt, true)}`
+                : 'ไม่มีข้อมูลเวลาซิงค์'}
             </span>
           </div>
         </div>
       </section>
 
-      {/* Firebase Authentication & Vercel Environment Checklist */}
+      {/* Firebase Authentication & Environment Checklist */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Firebase Authentication */}
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
             <div className="flex items-center gap-2">
               <KeyRound className="h-4.5 w-4.5 text-blue-600" />
               <h2 className="font-display text-base font-semibold text-slate-900">
-                Firebase Authentication (สิทธิ์การเข้าถึงข้อมูล)
+                Firebase Authentication (Google Login พร้อมใช้งาน)
               </h2>
             </div>
             <span className="text-xs font-medium text-slate-500">
@@ -324,18 +398,15 @@ export default function SettingsView({
 
           {!authSession.isFirebaseAuthAvailable ? (
             <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
-              ยังไม่พบ <span className="font-mono">VITE_FIREBASE_*</span> ใน Environment Variables
-              จึงปิดปุ่มเข้าสู่ระบบไว้ (ระบบจะไม่จำลองการล็อกอินปลอม เมื่อเพิ่มค่าใน{' '}
-              <span className="font-mono">.env</span> หรือ Vercel แล้วจึงสามารถใช้งาน Google Sign-In /
-              Email &amp; Password ได้จริง)
+              ยังไม่พบ Firebase Config จึงปิดปุ่มเข้าสู่ระบบไว้
             </div>
           ) : authSession.isAuthenticated ? (
             <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-4">
-              <div className="text-xs space-y-1">
-                <div className="font-semibold text-emerald-900">
+              <div className="text-xs space-y-1 min-w-0">
+                <div className="font-semibold text-emerald-900 truncate">
                   เข้าสู่ระบบแล้ว: {authSession.displayName}
                 </div>
-                <div className="text-emerald-800 font-mono">
+                <div className="text-emerald-800 font-mono truncate">
                   UID: {authSession.uid} · สิทธิ์: {authSession.role ?? 'viewer'}
                 </div>
               </div>
@@ -355,9 +426,9 @@ export default function SettingsView({
                 type="button"
                 onClick={() => void handleGoogleLogin()}
                 disabled={authLoading}
-                className="w-full h-10 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                className="w-full h-10 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50"
               >
-                เข้าสู่ระบบด้วย Google (Firebase Auth)
+                เข้าสู่ระบบด้วย Google (แนะนำ — พร้อมใช้งานทันที)
               </button>
 
               <form onSubmit={handleEmailLogin} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
@@ -378,11 +449,14 @@ export default function SettingsView({
                 <button
                   type="submit"
                   disabled={authLoading}
-                  className="sm:col-span-3 h-9 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
+                  className="sm:col-span-3 h-9 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"
                 >
                   เข้าสู่ระบบ
                 </button>
               </form>
+              <p className="text-[11px] text-slate-500">
+                หมายเหตุ: การเข้าสู่ระบบด้วย Email/Password ต้องเปิดใช้งาน Provider ใน Firebase Authentication Console ก่อน
+              </p>
             </div>
           )}
 
@@ -393,12 +467,12 @@ export default function SettingsView({
           )}
         </div>
 
-        {/* Vite Env Vars & Vercel Checklist */}
+        {/* Config & Vercel Checklist */}
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
           <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
             <Globe className="h-4.5 w-4.5 text-blue-600" />
             <h2 className="font-display text-base font-semibold text-slate-900">
-              การตั้งค่า Vercel &amp; Vite Environment Variables
+              สถานะ Firebase Config &amp; Vercel Environment
             </h2>
           </div>
 
@@ -417,7 +491,7 @@ export default function SettingsView({
                   {item.present ? (
                     <>
                       <CheckCircle2 className="h-3.5 w-3.5" />
-                      ตั้งค่าแล้ว
+                      {item.fromFallback ? 'พร้อมใช้ (Applet Config)' : 'ตั้งค่าแล้ว (Env)'}
                     </>
                   ) : (
                     'ยังไม่ได้ตั้งค่า'
@@ -428,10 +502,8 @@ export default function SettingsView({
           </div>
 
           <p className="text-[11px] text-slate-500 leading-relaxed pt-1 border-t border-slate-100">
-            ไฟล์ <span className="font-mono">vercel.json</span> พร้อม Build Command{' '}
-            <span className="font-mono">npm run build</span> (<span className="font-mono">dist</span>)
-            และ SPA Rewrite ถูกเตรียมไว้แล้ว — อย่าใส่ Service Account Key หรือ Meta Page Token ในตัวแปร{' '}
-            <span className="font-mono">VITE_*</span>
+            โปรเจกต์ปัจจุบัน: <span className="font-mono">{activeFirebaseConfig?.projectId ?? '-'}</span> ·
+            Database: <span className="font-mono">{activeFirebaseConfig?.databaseId ?? '(default)'}</span>
           </p>
         </div>
       </section>
@@ -665,7 +737,7 @@ export default function SettingsView({
               </label>
 
               <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
-                ปัจจุบันระบบทำงานแบบ Firebase BaaS (Spark Plan) โดยตรง ไม่จำเป็นต้องรัน Backend Server ภายนอก
+                ปัจจุบันระบบทำงานแบบ Firebase BaaS ({activeFirebaseConfig?.projectId ?? 'Spark Plan'}) โดยตรง
                 และสามารถเพิ่ม Server สำหรับ Meta Graph API + Ollama ภายหลังได้ทันทีผ่านตัวแปร{' '}
                 <span className="font-mono">VITE_BACKEND_API_URL</span>
               </p>
@@ -739,7 +811,7 @@ export default function SettingsView({
           <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
             <Database className="h-4.5 w-4.5 text-blue-600" />
             <h3 className="font-display text-base font-semibold text-slate-900">
-              โครงสร้าง Cloud Firestore Collections (7 Collections)
+              โครงสร้าง Cloud Firestore Collections (8 Collections)
             </h3>
           </div>
           <pre className="p-4 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto leading-relaxed max-h-[460px]">
