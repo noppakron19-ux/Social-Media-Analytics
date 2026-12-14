@@ -403,7 +403,7 @@ export function analyzeThaiPostContent(rawText: string): AIAnalysisResult {
 }
 
 /**
- * Generates an Ollama-compatible JSON request body for future Java Spring Boot backend integration.
+ * Generates an Ollama-compatible JSON request body for future self-hosted backend integration.
  */
 export function buildOllamaPromptPayload(
   message: string,

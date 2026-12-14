@@ -1043,9 +1043,10 @@ export const INITIAL_SETTINGS: SystemSettings = {
   ollamaEndpoint: 'http://localhost:11434/api/generate',
   ollamaModel: 'llama3.1:8b',
   ollamaEnabled: false,
-  springBootApiBaseUrl: 'http://localhost:8080/api/v1',
+  futureBackendApiBaseUrl:
+    (import.meta.env.VITE_BACKEND_API_URL as string | undefined)?.trim() ?? '',
   postRetentionMonths: 12,
   syncLogRetentionDays: 90,
   useSummaryCollectionsForDashboard: true,
-  useBackendProxyForFirestore: true,
+  enableMemoryCache: true,
 };

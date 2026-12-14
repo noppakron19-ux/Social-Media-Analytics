@@ -30,7 +30,9 @@
         "permalinkUrl": { "type": "string", "maxLength": 1024 },
         "mediaUrl": { "type": "string", "maxLength": 1024 },
         "categoryId": { "type": "string", "maxLength": 32 },
-        "aiSummary": { "type": "string", "maxLength": 1000 },
+        "likeCount": { "type": "number" },
+        "commentCount": { "type": "number" },
+        "shareCount": { "type": "number" },
         "analyzed": { "type": "boolean" },
         "analysisStatus": {
           "type": "string",
@@ -38,7 +40,19 @@
         },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["postId", "pageId", "createdTime", "postType", "permalinkUrl", "analyzed", "updatedAt"]
+      "required": [
+        "postId",
+        "pageId",
+        "createdTime",
+        "postType",
+        "permalinkUrl",
+        "likeCount",
+        "commentCount",
+        "shareCount",
+        "analyzed",
+        "analysisStatus",
+        "updatedAt"
+      ]
     },
     "Category": {
       "title": "Category",
@@ -51,22 +65,33 @@
       },
       "required": ["categoryId", "categoryName", "description"]
     },
+    "PostAnalysis": {
+      "title": "PostAnalysis",
+      "description": "AI topic classification, Thai summary, and extracted keywords stored once per post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128 },
+        "categoryId": { "type": "string", "maxLength": 32 },
+        "aiSummary": { "type": "string", "maxLength": 1000 },
+        "keywords": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "analyzedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "categoryId", "aiSummary", "keywords", "analyzedAt"]
+    },
     "DailyStat": {
       "title": "DailyStat",
-      "description": "Pre-aggregated daily post counts for Spark Plan read optimization.",
+      "description": "Pre-aggregated daily post, type, and category summaries for Spark Plan read optimization.",
       "type": "object",
       "properties": {
         "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "totalPosts": { "type": "number" },
-        "textPosts": { "type": "number" },
-        "photoPosts": { "type": "number" },
-        "videoPosts": { "type": "number" },
-        "reelsPosts": { "type": "number" },
-        "linkPosts": { "type": "number" },
-        "sharedPosts": { "type": "number" },
-        "unknownPosts": { "type": "number" }
+        "postTypeSummary": { "type": "object" },
+        "categorySummary": { "type": "object" }
       },
-      "required": ["date", "totalPosts"]
+      "required": ["date", "totalPosts", "postTypeSummary", "categorySummary"]
     },
     "MonthlyStat": {
       "title": "MonthlyStat",
@@ -82,7 +107,7 @@
     },
     "SyncLog": {
       "title": "SyncLog",
-      "description": "Page sync execution audit log (retained up to 90 days by Backend).",
+      "description": "Page sync execution audit log (retained up to 90 days).",
       "type": "object",
       "properties": {
         "pageId": { "type": "string", "maxLength": 64 },
@@ -105,11 +130,15 @@
     },
     "/posts/{postId}": {
       "schema": { "$ref": "#/entities/Post" },
-      "description": "Deduplicated posts (12-month retention by Backend)"
+      "description": "Deduplicated posts (12-month retention policy)"
     },
     "/categories/{categoryId}": {
       "schema": { "$ref": "#/entities/Category" },
       "description": "Topic categories"
+    },
+    "/post_analysis/{postId}": {
+      "schema": { "$ref": "#/entities/PostAnalysis" },
+      "description": "AI analysis results per post"
     },
     "/daily_stats/{date}": {
       "schema": { "$ref": "#/entities/DailyStat" },
@@ -121,7 +150,7 @@
     },
     "/sync_logs/{logId}": {
       "schema": { "$ref": "#/entities/SyncLog" },
-      "description": "Sync audit logs (90-day retention by Backend)"
+      "description": "Sync audit logs (90-day retention policy)"
     }
   }
 }

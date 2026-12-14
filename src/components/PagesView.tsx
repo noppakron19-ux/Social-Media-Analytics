@@ -164,7 +164,7 @@ export default function PagesView({
       syncedAt: nowIso,
     });
     setSyncNotice(
-      `อัปเดตเวลาตรวจสอบข้อมูลตัวอย่างของเพจ "${page.pageName}" แล้ว (การดึงโพสต์จริงจาก Facebook และบันทึกลง Firestore ต้องเชื่อมต่อผ่านเซิร์ฟเวอร์ Spring Boot Backend)`
+      `อัปเดตเวลาตรวจสอบข้อมูลตัวอย่างของเพจ "${page.pageName}" แล้ว (การดึงโพสต์จริงจาก Meta Graph API และบันทึกลง Cloud Firestore ต้องเชื่อมต่อ Self-Hosted Backend ในอนาคต)`
     );
   };
 
@@ -188,7 +188,7 @@ export default function PagesView({
             <p className="text-xs text-slate-600 leading-relaxed">
               ขณะนี้ระบบทำงานด้วยข้อมูลตัวอย่าง (Mock Data) เพื่อความปลอดภัยจะไม่มีการเก็บ{' '}
               <span className="font-mono">Access Token</span> ไว้ในฝั่ง Frontend
-              และยังไม่เชื่อมต่อกับ Facebook จริงจนกว่าจะตั้งค่า Backend (Java Spring Boot)
+              และยังไม่เชื่อมต่อกับ Facebook จริงจนกว่าจะตั้งค่า Self-Hosted Backend สำหรับ Meta Graph API (ปัจจุบันใช้ Firebase BaaS + Mock Data)
             </p>
           </div>
         </div>

@@ -1,13 +1,14 @@
 import { AIAnalysisStatus, CategoryName, PostType } from './analytics';
 
 /**
- * Exact Firestore Collection names designed for Firebase Spark Plan (Free Tier).
- * No Firebase Storage, no Firestore TTL, no unbounded reads.
+ * Exact 7 Firestore Collections required for Firebase BaaS on Spark Plan (Free Tier).
+ * No Firebase Storage, no Firestore TTL, no redundant extra collections.
  */
 export const FIRESTORE_COLLECTIONS = {
   FACEBOOK_PAGES: 'facebook_pages',
   POSTS: 'posts',
   CATEGORIES: 'categories',
+  POST_ANALYSIS: 'post_analysis',
   DAILY_STATS: 'daily_stats',
   MONTHLY_STATS: 'monthly_stats',
   SYNC_LOGS: 'sync_logs',
@@ -23,15 +24,17 @@ export interface FirestoreFacebookPageDoc {
 }
 
 export interface FirestorePostDoc {
-  postId: string;
+  postId: string; // Document ID = postId (deduplication)
   pageId: string;
   message: string;
   createdTime: string;
   postType: PostType;
   permalinkUrl: string;
-  mediaUrl: string | null; // URL only (no blobs)
+  mediaUrl: string | null; // URL only (no blobs / no Firebase Storage)
   categoryId: string;
-  aiSummary: string;
+  likeCount: number;
+  commentCount: number;
+  shareCount: number;
   analyzed: boolean;
   analysisStatus: AIAnalysisStatus;
   updatedAt: string;
@@ -43,20 +46,23 @@ export interface FirestoreCategoryDoc {
   description: string;
 }
 
+export interface FirestorePostAnalysisDoc {
+  postId: string; // Document ID = postId
+  categoryId: string;
+  aiSummary: string;
+  keywords: string[];
+  analyzedAt: string;
+}
+
 export interface FirestoreDailyStatsDoc {
-  date: string; // YYYY-MM-DD
+  date: string; // YYYY-MM-DD (Document ID)
   totalPosts: number;
-  textPosts: number;
-  photoPosts: number;
-  videoPosts: number;
-  reelsPosts: number;
-  linkPosts: number;
-  sharedPosts: number;
-  unknownPosts: number;
+  postTypeSummary: Record<PostType, number>;
+  categorySummary: Partial<Record<CategoryName, number>>;
 }
 
 export interface FirestoreMonthlyStatsDoc {
-  month: string; // YYYY-MM
+  month: string; // YYYY-MM (Document ID)
   totalPosts: number;
   postTypeSummary: Record<PostType, number>;
   categorySummary: Partial<Record<CategoryName, number>>;
@@ -72,8 +78,8 @@ export interface FirestoreSyncLogDoc {
 }
 
 export interface CursorPageRequest {
-  limit: number;
-  cursor?: string | null; // documentId or ISO timestamp cursor
+  limit: number; // default 20
+  cursor?: string | null; // Firestore Document ID cursor
   pageId?: string;
   postType?: PostType | 'all';
   categoryId?: string;
@@ -87,11 +93,13 @@ export interface CursorPageResponse<T> {
   nextCursor: string | null;
   hasMore: boolean;
   readCountEstimate: number;
+  fromMemoryCache?: boolean;
 }
 
 export interface FirebaseUsageStatus {
   isConnected: boolean;
-  dataSourceMode: 'mock_data' | 'spring_boot_firestore';
+  isAuthConfigured: boolean;
+  dataSourceMode: 'mock_data' | 'firebase_firestore';
   planTarget: 'Spark Plan (Free)';
   projectId: string | null;
   lastCheckedAt: string;
@@ -102,3 +110,43 @@ export interface FirebaseUsageStatus {
   lastFirestoreSyncAt: string | null;
   reasonIfUnavailable: string;
 }
+
+export interface CompositeIndexSpec {
+  collection: string;
+  fields: string[];
+  queryScope: 'COLLECTION';
+  reason: string;
+}
+
+export const REQUIRED_COMPOSITE_INDEXES: CompositeIndexSpec[] = [
+  {
+    collection: FIRESTORE_COLLECTIONS.POSTS,
+    fields: ['pageId ASC', 'createdTime DESC', '__name__ DESC'],
+    queryScope: 'COLLECTION',
+    reason: 'กรองตาม Facebook Page + เรียงวันที่ล่าสุด + Cursor Pagination',
+  },
+  {
+    collection: FIRESTORE_COLLECTIONS.POSTS,
+    fields: ['postType ASC', 'createdTime DESC', '__name__ DESC'],
+    queryScope: 'COLLECTION',
+    reason: 'กรองตามประเภทโพสต์ + เรียงวันที่ล่าสุด + Cursor Pagination',
+  },
+  {
+    collection: FIRESTORE_COLLECTIONS.POSTS,
+    fields: ['categoryId ASC', 'createdTime DESC', '__name__ DESC'],
+    queryScope: 'COLLECTION',
+    reason: 'กรองตามหมวดหมู่ + เรียงวันที่ล่าสุด + Cursor Pagination',
+  },
+  {
+    collection: FIRESTORE_COLLECTIONS.POSTS,
+    fields: ['pageId ASC', 'postType ASC', 'createdTime DESC', '__name__ DESC'],
+    queryScope: 'COLLECTION',
+    reason: 'กรอง Page + Post Type ร่วมกับช่วงวันที่และ Cursor Pagination',
+  },
+  {
+    collection: FIRESTORE_COLLECTIONS.POSTS,
+    fields: ['analyzed ASC', 'createdTime DESC'],
+    queryScope: 'COLLECTION',
+    reason: 'ดึงเฉพาะโพสต์ที่ยังไม่ได้วิเคราะห์ (analyzed == false)',
+  },
+];

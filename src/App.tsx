@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
 import DashboardView from './components/DashboardView';
@@ -22,10 +22,16 @@ import {
   FacebookPage,
   MenuSection,
   Post,
+  PostAnalysis,
   PostType,
   SyncLog,
   SystemSettings,
 } from './types/analytics';
+import {
+  AuthSessionState,
+  subscribeToAuthSession,
+  UNAUTHENTICATED_SESSION,
+} from './services/authService';
 import {
   analyzeThaiPostContent,
   CATEGORY_NAME_TO_ID,
@@ -56,6 +62,9 @@ export default function App() {
   const [reportsHistory, setReportsHistory] =
     useState<AnalysisReport[]>(INITIAL_REPORTS);
   const [settings, setSettings] = useState<SystemSettings>(INITIAL_SETTINGS);
+  const [authSession, setAuthSession] = useState<AuthSessionState>(
+    UNAUTHENTICATED_SESSION
+  );
 
   const [dashboardFilters, setDashboardFilters] = useState<DashboardFilterState>(
     DEFAULT_DASHBOARD_FILTERS
@@ -64,8 +73,30 @@ export default function App() {
     PostType | 'all'
   >('all');
 
+  useEffect(() => {
+    const unsubscribe = subscribeToAuthSession((session) => {
+      setAuthSession(session);
+    });
+    return unsubscribe;
+  }, []);
+
   const uniquePostCount = useMemo(
     () => deduplicatePostsByPostId(posts).uniquePosts.length,
+    [posts]
+  );
+
+  // Derived `post_analysis` records mirroring the 7th Firestore collection contract
+  const postAnalyses = useMemo<PostAnalysis[]>(
+    () =>
+      posts
+        .filter((p) => p.analyzed)
+        .map((p) => ({
+          postId: p.postId,
+          categoryId: p.categoryId,
+          aiSummary: p.aiSummary,
+          keywords: p.keywords,
+          analyzedAt: p.updatedAt,
+        })),
     [posts]
   );
 
@@ -170,7 +201,10 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex bg-[#F8FAFC] text-slate-900">
+    <div
+      className="min-h-screen flex bg-[#F8FAFC] text-slate-900"
+      data-post-analyses-count={postAnalyses.length}
+    >
       <Sidebar
         activeMenu={activeMenu}
         onSelectMenu={(menu) => {
@@ -190,6 +224,7 @@ export default function App() {
           activeMenu={activeMenu}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onNavigate={setActiveMenu}
+          authSession={authSession}
         />
 
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1380px] w-full mx-auto">
@@ -253,6 +288,7 @@ export default function App() {
             <SettingsView
               settings={settings}
               onSaveSettings={setSettings}
+              authSession={authSession}
               mockPostsCount={uniquePostCount}
               mockPagesCount={pages.length}
               mockLastSyncAt={latestMockSyncAt}

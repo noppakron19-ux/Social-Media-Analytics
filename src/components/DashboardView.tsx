@@ -161,26 +161,13 @@ export default function DashboardView({
 
     if (isAllPages) {
       for (const d of scopedDailyStats) {
-        if (filters.postType === 'all' || filters.postType === 'text') {
-          counts.set('text', (counts.get('text') ?? 0) + d.textPosts);
-        }
-        if (filters.postType === 'all' || filters.postType === 'photo') {
-          counts.set('photo', (counts.get('photo') ?? 0) + d.photoPosts);
-        }
-        if (filters.postType === 'all' || filters.postType === 'video') {
-          counts.set('video', (counts.get('video') ?? 0) + d.videoPosts);
-        }
-        if (filters.postType === 'all' || filters.postType === 'reels') {
-          counts.set('reels', (counts.get('reels') ?? 0) + d.reelsPosts);
-        }
-        if (filters.postType === 'all' || filters.postType === 'link') {
-          counts.set('link', (counts.get('link') ?? 0) + d.linkPosts);
-        }
-        if (filters.postType === 'all' || filters.postType === 'shared') {
-          counts.set('shared', (counts.get('shared') ?? 0) + d.sharedPosts);
-        }
-        if (filters.postType === 'all' || filters.postType === 'unknown') {
-          counts.set('unknown', (counts.get('unknown') ?? 0) + d.unknownPosts);
+        for (const type of POST_TYPE_ORDER) {
+          if (filters.postType === 'all' || filters.postType === type) {
+            counts.set(
+              type,
+              (counts.get(type) ?? 0) + (d.postTypeSummary[type] ?? 0)
+            );
+          }
         }
       }
     } else {

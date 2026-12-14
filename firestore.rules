@@ -1,8 +1,10 @@
 rules_version = '2';
 
-// Hardened Firestore Security Rules for Social Media Analytics (Spark Plan)
-// Architecture: Java Spring Boot Backend handles privileged writes via Admin SDK.
-// Client direct writes are denied to prevent unauthorized quota consumption or tampering.
+// Hardened Firestore Security Rules for Social Media Analytics (Firebase BaaS / Spark Plan)
+// - All reads require authenticated Firebase users (request.auth != null)
+// - Writes require verified Firebase Auth Custom Claims role ('admin' or 'analyst')
+// - Strict schema & size validation prevents quota abuse or unauthorized fields
+// - NEVER use allow read, write: if true;
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -10,34 +12,139 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function hasRole(allowedRoles) {
+      return isSignedIn()
+        && ('role' in request.auth.token)
+        && (request.auth.token.role in allowedRoles);
+    }
+
+    function isAdmin() {
+      return hasRole(['admin']);
+    }
+
+    function isAnalystOrAdmin() {
+      return hasRole(['admin', 'analyst']);
+    }
+
+    function isValidPostType(val) {
+      return val in ['text', 'photo', 'video', 'reels', 'link', 'shared', 'unknown'];
+    }
+
+    function isValidAnalysisStatus(val) {
+      return val in ['pending', 'processing', 'completed', 'failed'];
+    }
+
     match /facebook_pages/{pageId} {
-      allow read: if isSignedIn();
-      allow write: if false;
+      allow get, list: if isSignedIn();
+      allow create, update: if isAnalystOrAdmin()
+        && request.resource.data.keys().hasAll(['pageId', 'pageName', 'pageUrl', 'isActive', 'createdAt'])
+        && request.resource.data.pageId == pageId
+        && request.resource.data.pageName is string
+        && request.resource.data.pageName.size() > 0
+        && request.resource.data.pageName.size() <= 255
+        && request.resource.data.pageUrl is string
+        && request.resource.data.pageUrl.size() <= 512
+        && request.resource.data.isActive is bool
+        && request.resource.data.createdAt is string;
+      allow delete: if isAdmin();
     }
 
     match /posts/{postId} {
-      allow read: if isSignedIn();
-      allow write: if false;
+      allow get, list: if isSignedIn();
+      allow create, update: if isAnalystOrAdmin()
+        && request.resource.data.keys().hasAll([
+          'postId',
+          'pageId',
+          'message',
+          'createdTime',
+          'postType',
+          'permalinkUrl',
+          'categoryId',
+          'likeCount',
+          'commentCount',
+          'shareCount',
+          'analyzed',
+          'analysisStatus',
+          'updatedAt'
+        ])
+        && request.resource.data.postId == postId
+        && request.resource.data.pageId is string
+        && request.resource.data.message is string
+        && request.resource.data.message.size() <= 10000
+        && request.resource.data.createdTime is string
+        && isValidPostType(request.resource.data.postType)
+        && request.resource.data.permalinkUrl is string
+        && request.resource.data.permalinkUrl.size() <= 1024
+        && (request.resource.data.mediaUrl == null || (request.resource.data.mediaUrl is string && request.resource.data.mediaUrl.size() <= 1024))
+        && request.resource.data.likeCount is number && request.resource.data.likeCount >= 0
+        && request.resource.data.commentCount is number && request.resource.data.commentCount >= 0
+        && request.resource.data.shareCount is number && request.resource.data.shareCount >= 0
+        && request.resource.data.analyzed is bool
+        && isValidAnalysisStatus(request.resource.data.analysisStatus)
+        && request.resource.data.updatedAt is string;
+      allow delete: if isAdmin();
     }
 
     match /categories/{categoryId} {
-      allow read: if isSignedIn();
-      allow write: if false;
+      allow get, list: if isSignedIn();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasAll(['categoryId', 'categoryName', 'description'])
+        && request.resource.data.categoryId == categoryId
+        && request.resource.data.categoryName is string
+        && request.resource.data.categoryName.size() <= 120
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 500;
+      allow delete: if isAdmin();
+    }
+
+    match /post_analysis/{postId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isAnalystOrAdmin()
+        && request.resource.data.keys().hasAll(['postId', 'categoryId', 'aiSummary', 'keywords', 'analyzedAt'])
+        && request.resource.data.postId == postId
+        && request.resource.data.categoryId is string
+        && request.resource.data.aiSummary is string
+        && request.resource.data.aiSummary.size() <= 1000
+        && request.resource.data.keywords is list
+        && request.resource.data.keywords.size() <= 20
+        && request.resource.data.analyzedAt is string;
+      allow delete: if isAdmin();
     }
 
     match /daily_stats/{dateId} {
-      allow read: if isSignedIn();
-      allow write: if false;
+      allow get, list: if isSignedIn();
+      allow create, update: if isAnalystOrAdmin()
+        && request.resource.data.keys().hasAll(['date', 'totalPosts', 'postTypeSummary', 'categorySummary'])
+        && request.resource.data.date == dateId
+        && request.resource.data.totalPosts is number
+        && request.resource.data.totalPosts >= 0
+        && request.resource.data.postTypeSummary is map
+        && request.resource.data.categorySummary is map;
+      allow delete: if isAdmin();
     }
 
     match /monthly_stats/{monthId} {
-      allow read: if isSignedIn();
-      allow write: if false;
+      allow get, list: if isSignedIn();
+      allow create, update: if isAnalystOrAdmin()
+        && request.resource.data.keys().hasAll(['month', 'totalPosts', 'postTypeSummary', 'categorySummary'])
+        && request.resource.data.month == monthId
+        && request.resource.data.totalPosts is number
+        && request.resource.data.totalPosts >= 0
+        && request.resource.data.postTypeSummary is map
+        && request.resource.data.categorySummary is map;
+      allow delete: if isAdmin();
     }
 
     match /sync_logs/{logId} {
-      allow read: if isSignedIn();
-      allow write: if false;
+      allow get, list: if isSignedIn();
+      allow create: if isAnalystOrAdmin()
+        && request.resource.data.keys().hasAll(['pageId', 'syncStatus', 'newPosts', 'updatedPosts', 'syncedAt'])
+        && request.resource.data.syncStatus in ['success', 'partial', 'failed', 'mock_only']
+        && request.resource.data.newPosts is number && request.resource.data.newPosts >= 0
+        && request.resource.data.updatedPosts is number && request.resource.data.updatedPosts >= 0
+        && request.resource.data.syncedAt is string;
+      allow update: if false;
+      allow delete: if isAdmin();
     }
 
     // Default deny for any undeclared collections

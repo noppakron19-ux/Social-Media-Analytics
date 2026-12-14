@@ -33,13 +33,15 @@ export type PageConnectionStatus = 'mock_demo' | 'awaiting_api' | 'paused';
 
 export type AIAnalysisStatus = 'pending' | 'processing' | 'completed' | 'failed';
 
+export type UserRole = 'admin' | 'analyst' | 'viewer';
+
 export interface FacebookPage {
   id: string;
   pageId: string;
   pageName: string;
   pageUrl: string;
   isActive: boolean;
-  /** Note: Real accessToken must NEVER be stored or exposed in the frontend. Managed on backend only. */
+  /** Note: Real accessToken / App Secret must NEVER be stored in Frontend. Managed by future Backend only. */
   accessTokenConfiguredOnBackend: boolean;
   lastSyncAt: string | null;
   createdAt: string;
@@ -50,7 +52,7 @@ export interface FacebookPage {
 
 export interface Post {
   id: string;
-  /** Unique Facebook Post ID used for strict 1 Post ID = 1 Post deduplication */
+  /** Unique Facebook Post ID used as Firestore Document ID for strict 1 Post ID = 1 Post deduplication */
   postId: string;
   pageId: string;
   message: string;
@@ -73,6 +75,14 @@ export interface Post {
   updatedAt: string;
 }
 
+export interface PostAnalysis {
+  postId: string;
+  categoryId: string;
+  aiSummary: string;
+  keywords: string[];
+  analyzedAt: string;
+}
+
 export interface Category {
   id: string;
   categoryId: string;
@@ -84,13 +94,7 @@ export interface Category {
 export interface DailyStat {
   date: string; // YYYY-MM-DD (Firestore document ID)
   totalPosts: number;
-  textPosts: number;
-  photoPosts: number;
-  videoPosts: number;
-  reelsPosts: number;
-  linkPosts: number;
-  sharedPosts: number;
-  unknownPosts: number;
+  postTypeSummary: Record<PostType, number>;
   categorySummary: Partial<Record<CategoryName, number>>;
 }
 
@@ -147,10 +151,11 @@ export interface SystemSettings {
   ollamaEndpoint: string;
   ollamaModel: string;
   ollamaEnabled: boolean;
-  springBootApiBaseUrl: string;
+  /** Optional future self-hosted Backend URL (Meta Graph API + Ollama runner) */
+  futureBackendApiBaseUrl: string;
   /** Spark Plan cost-control & retention settings */
   postRetentionMonths: number; // default 12
   syncLogRetentionDays: number; // default 90
   useSummaryCollectionsForDashboard: boolean; // daily_stats + monthly_stats
-  useBackendProxyForFirestore: boolean;
+  enableMemoryCache: boolean;
 }

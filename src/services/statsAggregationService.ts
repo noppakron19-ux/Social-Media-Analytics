@@ -7,8 +7,27 @@ import {
 } from '../types/analytics';
 import { deduplicatePostsByPostId } from './postAnalyzer';
 
+const statsQueryCache = new Map<string, unknown>();
+
+export function emptyPostTypeSummary(): Record<PostType, number> {
+  return {
+    text: 0,
+    photo: 0,
+    video: 0,
+    reels: 0,
+    link: 0,
+    shared: 0,
+    unknown: 0,
+  };
+}
+
+export function clearStatsMemoryCache(): void {
+  statsQueryCache.clear();
+}
+
 /**
  * Aggregates raw posts into compact `daily_stats` documents (1 doc per day).
+ * Always deduplicates by `postId` first (idempotent) so counts never double-count.
  * On Firestore Spark Plan, Dashboard reads these summary docs instead of scanning all raw posts.
  */
 export function buildDailyStatsCollection(posts: Post[]): DailyStat[] {
@@ -22,27 +41,15 @@ export function buildDailyStatsCollection(posts: Post[]): DailyStat[] {
       entry = {
         date,
         totalPosts: 0,
-        textPosts: 0,
-        photoPosts: 0,
-        videoPosts: 0,
-        reelsPosts: 0,
-        linkPosts: 0,
-        sharedPosts: 0,
-        unknownPosts: 0,
+        postTypeSummary: emptyPostTypeSummary(),
         categorySummary: {},
       };
       map.set(date, entry);
     }
 
     entry.totalPosts += 1;
-    if (post.postType === 'text') entry.textPosts += 1;
-    else if (post.postType === 'photo') entry.photoPosts += 1;
-    else if (post.postType === 'video') entry.videoPosts += 1;
-    else if (post.postType === 'reels') entry.reelsPosts += 1;
-    else if (post.postType === 'link') entry.linkPosts += 1;
-    else if (post.postType === 'shared') entry.sharedPosts += 1;
-    else entry.unknownPosts += 1;
-
+    entry.postTypeSummary[post.postType] =
+      (entry.postTypeSummary[post.postType] ?? 0) + 1;
     entry.categorySummary[post.category] =
       (entry.categorySummary[post.category] ?? 0) + 1;
   }
@@ -52,20 +59,11 @@ export function buildDailyStatsCollection(posts: Post[]): DailyStat[] {
 
 /**
  * Aggregates raw posts into compact `monthly_stats` documents (1 doc per month).
+ * Always deduplicates by `postId` first (idempotent).
  */
 export function buildMonthlyStatsCollection(posts: Post[]): MonthlyStat[] {
   const { uniquePosts } = deduplicatePostsByPostId(posts);
   const map = new Map<string, MonthlyStat>();
-
-  const emptyTypeSummary = (): Record<PostType, number> => ({
-    text: 0,
-    photo: 0,
-    video: 0,
-    reels: 0,
-    link: 0,
-    shared: 0,
-    unknown: 0,
-  });
 
   for (const post of uniquePosts) {
     const month = post.createdTime.slice(0, 7);
@@ -74,14 +72,15 @@ export function buildMonthlyStatsCollection(posts: Post[]): MonthlyStat[] {
       entry = {
         month,
         totalPosts: 0,
-        postTypeSummary: emptyTypeSummary(),
+        postTypeSummary: emptyPostTypeSummary(),
         categorySummary: {},
       };
       map.set(month, entry);
     }
 
     entry.totalPosts += 1;
-    entry.postTypeSummary[post.postType] += 1;
+    entry.postTypeSummary[post.postType] =
+      (entry.postTypeSummary[post.postType] ?? 0) + 1;
     entry.categorySummary[post.category] =
       (entry.categorySummary[post.category] ?? 0) + 1;
   }
@@ -90,36 +89,66 @@ export function buildMonthlyStatsCollection(posts: Post[]): MonthlyStat[] {
 }
 
 /**
- * Queries pre-aggregated `daily_stats` documents for a date range,
+ * Queries pre-aggregated `daily_stats` documents for a date range with in-memory caching,
  * avoiding full-collection reads on the `posts` collection.
  */
 export function queryDailyStatsRange(
   dailyStats: DailyStat[],
   startDate: string,
-  endDate: string
+  endDate: string,
+  useMemoryCache = true
 ): DailyStat[] {
-  return dailyStats.filter((d) => {
+  const cacheKey = `daily:${dailyStats.length}:${dailyStats[0]?.date ?? ''}:${
+    dailyStats[dailyStats.length - 1]?.date ?? ''
+  }:${startDate}:${endDate}`;
+
+  if (useMemoryCache && statsQueryCache.has(cacheKey)) {
+    return statsQueryCache.get(cacheKey) as DailyStat[];
+  }
+
+  const result = dailyStats.filter((d) => {
     if (startDate && d.date < startDate) return false;
     if (endDate && d.date > endDate) return false;
     return true;
   });
+
+  if (useMemoryCache) {
+    if (statsQueryCache.size > 100) statsQueryCache.clear();
+    statsQueryCache.set(cacheKey, result);
+  }
+
+  return result;
 }
 
 /**
- * Queries pre-aggregated `monthly_stats` documents for a month range.
+ * Queries pre-aggregated `monthly_stats` documents for a month range with in-memory caching.
  */
 export function queryMonthlyStatsRange(
   monthlyStats: MonthlyStat[],
   startDate: string,
-  endDate: string
+  endDate: string,
+  useMemoryCache = true
 ): MonthlyStat[] {
   const startMonth = startDate ? startDate.slice(0, 7) : '';
   const endMonth = endDate ? endDate.slice(0, 7) : '';
-  return monthlyStats.filter((m) => {
+  const cacheKey = `monthly:${monthlyStats.length}:${monthlyStats[0]?.month ?? ''}:${startMonth}:${endMonth}`;
+
+  if (useMemoryCache && statsQueryCache.has(cacheKey)) {
+    return statsQueryCache.get(cacheKey) as MonthlyStat[];
+  }
+
+  const result = monthlyStats.filter((m) => {
     if (startMonth && m.month < startMonth) return false;
     if (endMonth && m.month > endMonth) return false;
     return true;
   });
+
+  if (useMemoryCache) {
+    if (statsQueryCache.size > 100) statsQueryCache.clear();
+    statsQueryCache.set(cacheKey, result);
+  }
+
+  return result;
 }
 
 export function sumPostTypeCountFromDailyStat(
@@ -127,13 +156,7 @@ export function sumPostTypeCountFromDailyStat(
   postType: PostType | 'all'
 ): number {
   if (postType === 'all') return stat.totalPosts;
-  if (postType === 'text') return stat.textPosts;
-  if (postType === 'photo') return stat.photoPosts;
-  if (postType === 'video') return stat.videoPosts;
-  if (postType === 'reels') return stat.reelsPosts;
-  if (postType === 'link') return stat.linkPosts;
-  if (postType === 'shared') return stat.sharedPosts;
-  return stat.unknownPosts;
+  return stat.postTypeSummary[postType] ?? 0;
 }
 
 export function mergeCategorySummariesFromDailyStats(

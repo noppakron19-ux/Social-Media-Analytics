@@ -53,7 +53,7 @@ interface PostsViewProps {
 
 type SortOrder = 'newest' | 'oldest' | 'likes' | 'shares' | 'comments';
 
-const PAGE_SIZE = 8;
+const PAGE_SIZE = 20;
 
 function PostThumbnail({ post }: { post: Post }) {
   const [imgError, setImgError] = useState(false);
@@ -206,6 +206,10 @@ export default function PostsView({
     (safePage - 1) * PAGE_SIZE,
     safePage * PAGE_SIZE
   );
+  const currentCursorId =
+    paginatedPosts.length > 0
+      ? paginatedPosts[paginatedPosts.length - 1].postId
+      : null;
 
   const handleFilterChange = (fn: () => void) => {
     fn();
@@ -547,7 +551,8 @@ export default function PostsView({
         {/* Pagination Footer */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-3.5 border-t border-slate-200 bg-slate-50/40 text-xs text-slate-600">
           <div className="tabular-nums">
-            หน้า {safePage} จาก {totalPages} ({filteredPosts.length} รายการ · Cursor Pagination / Limit {PAGE_SIZE})
+            หน้า {safePage} จาก {totalPages} ({filteredPosts.length} รายการ · Cursor Pagination / Limit {PAGE_SIZE}
+            {currentCursorId ? ` · Cursor: ${currentCursorId.slice(-8)}` : ''})
           </div>
           <div className="flex items-center gap-1.5">
             <button

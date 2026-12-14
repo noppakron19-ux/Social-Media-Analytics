@@ -2,55 +2,79 @@ import { FormEvent, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   Cpu,
   Database,
   Facebook,
+  Globe,
   HardDrive,
+  KeyRound,
+  LogOut,
   RefreshCw,
   Server,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import { SystemSettings } from '../types/analytics';
-import { FirebaseUsageStatus } from '../types/firestore';
-import { checkFirebaseUsageStatus } from '../services/firestoreService';
-import { SPRING_BOOT_API_ENDPOINTS } from '../services/apiClient';
+import {
+  FirebaseUsageStatus,
+  REQUIRED_COMPOSITE_INDEXES,
+} from '../types/firestore';
+import {
+  AuthSessionState,
+  signInWithEmail,
+  signInWithGoogle,
+  signOutFirebase,
+} from '../services/authService';
+import { getEnvStatusChecklist } from '../services/firebase';
+import {
+  checkFirebaseUsageStatus,
+  clearFirestoreMemoryCache,
+  getFirestoreCacheStats,
+} from '../services/firestoreService';
+import { FUTURE_BACKEND_ENDPOINTS } from '../services/apiClient';
 import { formatNumber, formatThaiDate } from '../services/postAnalyzer';
 
 interface SettingsViewProps {
   settings: SystemSettings;
   onSaveSettings: (next: SystemSettings) => void;
+  authSession: AuthSessionState;
   mockPostsCount: number;
   mockPagesCount: number;
   mockLastSyncAt: string | null;
 }
 
-const FIRESTORE_COLLECTION_SPEC = `// Firebase Cloud Firestore Collections (Spark Plan / Free Tier)
+const FIRESTORE_COLLECTION_SPEC = `// Firebase Cloud Firestore Collections (7 Collections — Spark Plan / Free Tier)
 1. facebook_pages/{pageId}
    - pageId, pageName, pageUrl, isActive, lastSyncAt, createdAt
 
-2. posts/{postId}  // ใช้ Facebook Post ID เป็น Document ID ป้องกันข้อมูลซ้ำ
+2. posts/{postId}  // Document ID = Facebook Post ID (1 Post ID = 1 โพสต์)
    - postId, pageId, message, createdTime, postType
-   - permalinkUrl, mediaUrl (เก็บเฉพาะ URL ห้ามเก็บไฟล์ภาพ/วิดีโอ)
-   - categoryId, aiSummary, analyzed, analysisStatus, updatedAt
-   * Retention: ลบโพสต์ที่อายุเกิน 12 เดือนโดย Backend (ไม่ใช้ Firestore TTL)
+   - permalinkUrl, mediaUrl (URL เท่านั้น ไม่ใช้ Firebase Storage)
+   - categoryId, likeCount, commentCount, shareCount
+   - analyzed, analysisStatus, updatedAt
+   * Retention Policy: เก็บโพสต์ไม่เกิน 12 เดือน (ไม่ใช้ Firestore TTL)
 
 3. categories/{categoryId}
    - categoryId, categoryName, description
 
-4. daily_stats/{YYYY-MM-DD}  // เอกสารสรุปรายวันสำหรับ Dashboard
-   - date, totalPosts, textPosts, photoPosts, videoPosts,
-     reelsPosts, linkPosts, sharedPosts, unknownPosts
+4. post_analysis/{postId}  // ผลวิเคราะห์ AI แยกเก็บเพื่อไม่วิเคราะห์ซ้ำ
+   - postId, categoryId, aiSummary, keywords, analyzedAt
 
-5. monthly_stats/{YYYY-MM}  // เอกสารสรุปรายเดือนสำหรับแนวโน้ม Dashboard
+5. daily_stats/{YYYY-MM-DD}  // สรุปรายวันลด Reads หน้า Dashboard
+   - date, totalPosts, postTypeSummary, categorySummary
+
+6. monthly_stats/{YYYY-MM}  // สรุปรายเดือนลด Reads กราฟแนวโน้ม
    - month, totalPosts, postTypeSummary, categorySummary
 
-6. sync_logs/{logId}
+7. sync_logs/{logId}
    - pageId, syncStatus, newPosts, updatedPosts, errorMessage, syncedAt
-   * Retention: ลบ Log ที่อายุเกิน 90 วันโดย Backend`;
+   * Retention Policy: เก็บ Log ไม่เกิน 90 วัน`;
 
 export default function SettingsView({
   settings,
   onSaveSettings,
+  authSession,
   mockPostsCount,
   mockPagesCount,
   mockLastSyncAt,
@@ -60,11 +84,20 @@ export default function SettingsView({
   const [usage, setUsage] = useState<FirebaseUsageStatus | null>(null);
   const [checkingUsage, setCheckingUsage] = useState(false);
 
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authFeedback, setAuthFeedback] = useState<string | null>(null);
+  const [cacheEntries, setCacheEntries] = useState(() => getFirestoreCacheStats().activeEntries);
+
+  const envChecklist = getEnvStatusChecklist();
+
   const runUsageCheck = async () => {
     setCheckingUsage(true);
     try {
       const status = await checkFirebaseUsageStatus();
       setUsage(status);
+      setCacheEntries(getFirestoreCacheStats().activeEntries);
     } finally {
       setCheckingUsage(false);
     }
@@ -72,13 +105,46 @@ export default function SettingsView({
 
   useEffect(() => {
     void runUsageCheck();
-  }, []);
+  }, [authSession.isAuthenticated, authSession.uid]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     onSaveSettings(form);
     setSaved(true);
     setTimeout(() => setSaved(false), 2500);
+  };
+
+  const handleGoogleLogin = async () => {
+    setAuthLoading(true);
+    setAuthFeedback(null);
+    const res = await signInWithGoogle();
+    if (!res.ok && res.error) {
+      setAuthFeedback(res.error);
+    }
+    setAuthLoading(false);
+  };
+
+  const handleEmailLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!emailInput.trim() || !passwordInput) return;
+    setAuthLoading(true);
+    setAuthFeedback(null);
+    const res = await signInWithEmail(emailInput.trim(), passwordInput);
+    if (!res.ok && res.error) {
+      setAuthFeedback(res.error);
+    } else {
+      setPasswordInput('');
+    }
+    setAuthLoading(false);
+  };
+
+  const handleSignOut = async () => {
+    setAuthLoading(true);
+    setAuthFeedback(null);
+    await signOutFirebase();
+    clearFirestoreMemoryCache();
+    setCacheEntries(0);
+    setAuthLoading(false);
   };
 
   return (
@@ -94,18 +160,31 @@ export default function SettingsView({
               </h2>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              ตรวจสอบสิทธิ์การเชื่อมต่อจริงโดยไม่ใช้ Real-time Listener และไม่สร้างตัวเลขจำลองแทนค่าจริงจาก Firestore
+              สถาปัตยกรรม Firebase BaaS (Frontend บน Vercel + Firestore + Auth) ไม่ใช้ Real-time Listener และไม่จำลองตัวเลข Usage เมื่อยังไม่เชื่อมต่อจริง
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void runUsageCheck()}
-            disabled={checkingUsage}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap self-start sm:self-auto"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${checkingUsage ? 'animate-spin' : ''}`} />
-            {checkingUsage ? 'กำลังตรวจสอบ...' : 'ตรวจสอบสถานะอีกครั้ง'}
-          </button>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => {
+                clearFirestoreMemoryCache();
+                setCacheEntries(0);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              ล้าง Cache ({cacheEntries})
+            </button>
+            <button
+              type="button"
+              onClick={() => void runUsageCheck()}
+              disabled={checkingUsage}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingUsage ? 'animate-spin' : ''}`} />
+              {checkingUsage ? 'กำลังตรวจสอบ...' : 'ตรวจสอบสถานะอีกครั้ง'}
+            </button>
+          </div>
         </div>
 
         {/* Honest Connection Notice */}
@@ -130,7 +209,7 @@ export default function SettingsView({
             {!usage?.isConnected && (
               <p className="mt-0.5">
                 {usage?.reasonIfUnavailable ??
-                  'ยังไม่พบการตั้งค่า Firebase Credentials และ Backend Service จึงไม่สามารถดึง Usage จาก Firestore ได้'}
+                  'ยังไม่พบการตั้งค่า Firebase Credentials (VITE_FIREBASE_*) จึงไม่สามารถดึงจำนวนเอกสารจริงจาก Firestore ได้'}
               </p>
             )}
           </div>
@@ -155,8 +234,8 @@ export default function SettingsView({
           <div className="p-4 rounded-lg bg-slate-50 border border-slate-200">
             <span className="text-xs text-slate-500 block">โหมดข้อมูลที่ใช้งาน</span>
             <span className="mt-1 block text-sm font-semibold text-slate-900">
-              {usage?.dataSourceMode === 'spring_boot_firestore'
-                ? 'Real Data (Firestore via Backend)'
+              {usage?.dataSourceMode === 'firebase_firestore'
+                ? 'Real Data (Firebase Cloud Firestore)'
                 : 'Mock Data (ข้อมูลตัวอย่างในเครื่อง)'}
             </span>
             <span className="mt-1 block text-[11px] text-slate-500">
@@ -175,7 +254,7 @@ export default function SettingsView({
             <span className="mt-1 block text-[11px] text-slate-500">
               {usage?.isConnected
                 ? 'นับรวมจาก Collections หลักด้วย getCountFromServer'
-                : 'ต้องเชื่อมต่อ Firestore จริงก่อนจึงจะอ่านจำนวนเอกสารได้'}
+                : 'ต้องเชื่อมต่อและเข้าสู่ระบบ Firebase ก่อนจึงจะอ่านจำนวนเอกสารได้'}
             </span>
           </div>
 
@@ -220,6 +299,140 @@ export default function SettingsView({
                 : 'ไม่มีข้อมูลเวลาตัวอย่าง'}
             </span>
           </div>
+        </div>
+      </section>
+
+      {/* Firebase Authentication & Vercel Environment Checklist */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Firebase Authentication */}
+        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4.5 w-4.5 text-blue-600" />
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Firebase Authentication (สิทธิ์การเข้าถึงข้อมูล)
+              </h2>
+            </div>
+            <span className="text-xs font-medium text-slate-500">
+              {authSession.isAuthenticated
+                ? `Role: ${authSession.role ?? 'viewer'}`
+                : authSession.isFirebaseAuthAvailable
+                  ? 'พร้อมเข้าสู่ระบบ'
+                  : 'ยังไม่ตั้งค่า SDK'}
+            </span>
+          </div>
+
+          {!authSession.isFirebaseAuthAvailable ? (
+            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
+              ยังไม่พบ <span className="font-mono">VITE_FIREBASE_*</span> ใน Environment Variables
+              จึงปิดปุ่มเข้าสู่ระบบไว้ (ระบบจะไม่จำลองการล็อกอินปลอม เมื่อเพิ่มค่าใน{' '}
+              <span className="font-mono">.env</span> หรือ Vercel แล้วจึงสามารถใช้งาน Google Sign-In /
+              Email &amp; Password ได้จริง)
+            </div>
+          ) : authSession.isAuthenticated ? (
+            <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-4">
+              <div className="text-xs space-y-1">
+                <div className="font-semibold text-emerald-900">
+                  เข้าสู่ระบบแล้ว: {authSession.displayName}
+                </div>
+                <div className="text-emerald-800 font-mono">
+                  UID: {authSession.uid} · สิทธิ์: {authSession.role ?? 'viewer'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                disabled={authLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                ออกจากระบบ
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={() => void handleGoogleLogin()}
+                disabled={authLoading}
+                className="w-full h-10 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+              >
+                เข้าสู่ระบบด้วย Google (Firebase Auth)
+              </button>
+
+              <form onSubmit={handleEmailLogin} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input
+                  type="email"
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  placeholder="อีเมลผู้ใช้ Firebase"
+                  className="sm:col-span-5 h-9 px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-blue-600"
+                />
+                <input
+                  type="password"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="รหัสผ่าน"
+                  className="sm:col-span-4 h-9 px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="sm:col-span-3 h-9 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
+                >
+                  เข้าสู่ระบบ
+                </button>
+              </form>
+            </div>
+          )}
+
+          {authFeedback && (
+            <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+              {authFeedback}
+            </p>
+          )}
+        </div>
+
+        {/* Vite Env Vars & Vercel Checklist */}
+        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
+          <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+            <Globe className="h-4.5 w-4.5 text-blue-600" />
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              การตั้งค่า Vercel &amp; Vite Environment Variables
+            </h2>
+          </div>
+
+          <div className="divide-y divide-slate-100 text-xs">
+            {envChecklist.map((item) => (
+              <div
+                key={item.key}
+                className="py-2 flex items-center justify-between gap-2"
+              >
+                <span className="font-mono text-slate-800">{item.key}</span>
+                <span
+                  className={`inline-flex items-center gap-1 font-medium ${
+                    item.present ? 'text-emerald-700' : 'text-slate-400'
+                  }`}
+                >
+                  {item.present ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      ตั้งค่าแล้ว
+                    </>
+                  ) : (
+                    'ยังไม่ได้ตั้งค่า'
+                  )}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <p className="text-[11px] text-slate-500 leading-relaxed pt-1 border-t border-slate-100">
+            ไฟล์ <span className="font-mono">vercel.json</span> พร้อม Build Command{' '}
+            <span className="font-mono">npm run build</span> (<span className="font-mono">dist</span>)
+            และ SPA Rewrite ถูกเตรียมไว้แล้ว — อย่าใส่ Service Account Key หรือ Meta Page Token ในตัวแปร{' '}
+            <span className="font-mono">VITE_*</span>
+          </p>
         </div>
       </section>
 
@@ -358,30 +571,48 @@ export default function SettingsView({
                   <span className="font-mono">monthly_stats</span> เพื่อลด Reads บน Spark Plan
                 </span>
               </label>
+
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.enableMemoryCache}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      enableMemoryCache: e.target.checked,
+                    })
+                  }
+                  className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+                <span className="text-xs text-slate-700 leading-relaxed">
+                  เปิดใช้งาน In-Memory Cache ใน Frontend เพื่อลดการอ่าน Firestore ซ้ำเมื่อสลับหน้าจอ
+                </span>
+              </label>
             </div>
           </section>
 
-          {/* Ollama & Spring Boot Config */}
+          {/* Ollama & Optional Future Backend Config */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
             <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
               <Cpu className="h-4.5 w-4.5 text-blue-600" />
               <h2 className="font-display text-base font-semibold text-slate-900">
-                ตั้งค่า Local AI (Ollama) และ Spring Boot Backend
+                Local AI (Ollama) และ Self-Hosted Backend ในอนาคต (Optional)
               </h2>
             </div>
 
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">
-                  Spring Boot REST API Base URL
+                  Future Self-Hosted Backend URL (เว้นว่างได้เมื่อใช้ Firebase BaaS โดยตรง)
                 </label>
                 <input
                   type="text"
-                  value={form.springBootApiBaseUrl}
+                  value={form.futureBackendApiBaseUrl}
+                  placeholder="เช่น http://localhost:8080 (ยังไม่จำเป็นต้องเปิดใช้งาน)"
                   onChange={(e) =>
-                    setForm({ ...form, springBootApiBaseUrl: e.target.value })
+                    setForm({ ...form, futureBackendApiBaseUrl: e.target.value })
                   }
-                  className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm font-mono focus:outline-none focus:border-blue-600"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm font-mono placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
                 />
               </div>
 
@@ -421,23 +652,6 @@ export default function SettingsView({
               <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={form.useBackendProxyForFirestore}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      useBackendProxyForFirestore: e.target.checked,
-                    })
-                  }
-                  className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                />
-                <span className="text-xs text-slate-700 leading-relaxed">
-                  ให้ Java Spring Boot Backend เป็นผู้จัดการอ่าน/เขียน Firestore (ไม่เก็บ Service Account Key ใน Frontend)
-                </span>
-              </label>
-
-              <label className="flex items-start gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
                   checked={form.ollamaEnabled}
                   onChange={(e) =>
                     setForm({ ...form, ollamaEnabled: e.target.checked })
@@ -445,9 +659,16 @@ export default function SettingsView({
                   className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                 />
                 <span className="text-xs text-slate-700 leading-relaxed">
-                  วิเคราะห์ด้วย Ollama เฉพาะโพสต์ใหม่ (<span className="font-mono">analyzed=false</span>) และบันทึกผลลง Firestore
+                  วิเคราะห์ด้วย Ollama เฉพาะโพสต์ใหม่ (<span className="font-mono">analyzed=false</span>) และบันทึกผลลง{' '}
+                  <span className="font-mono">post_analysis</span>
                 </span>
               </label>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
+                ปัจจุบันระบบทำงานแบบ Firebase BaaS (Spark Plan) โดยตรง ไม่จำเป็นต้องรัน Backend Server ภายนอก
+                และสามารถเพิ่ม Server สำหรับ Meta Graph API + Ollama ภายหลังได้ทันทีผ่านตัวแปร{' '}
+                <span className="font-mono">VITE_BACKEND_API_URL</span>
+              </p>
             </div>
           </section>
         </div>
@@ -468,33 +689,49 @@ export default function SettingsView({
         </div>
       </form>
 
-      {/* Spring Boot REST Endpoints & Firestore Collections Schema */}
+      {/* Composite Indexes & Firestore Collections Schema */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-3">
-          <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
-            <Server className="h-4.5 w-4.5 text-blue-600" />
-            <h3 className="font-display text-base font-semibold text-slate-900">
-              โครงสร้าง REST API (Java Spring Boot)
-            </h3>
+        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
+          <div>
+            <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+              <Server className="h-4.5 w-4.5 text-blue-600" />
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Composite Indexes ที่ต้องสร้างใน Firestore (firestore.indexes.json)
+              </h3>
+            </div>
+            <div className="divide-y divide-slate-100 text-xs mt-1">
+              {REQUIRED_COMPOSITE_INDEXES.map((idx) => (
+                <div key={idx.fields.join(',')} className="py-2.5 space-y-0.5">
+                  <div className="font-mono text-slate-900 font-medium">
+                    {idx.collection}: [{idx.fields.join(' , ')}]
+                  </div>
+                  <div className="text-slate-600">{idx.reason}</div>
+                </div>
+              ))}
+            </div>
           </div>
-          <div className="divide-y divide-slate-100 text-xs">
-            {SPRING_BOOT_API_ENDPOINTS.map((ep) => (
-              <div key={ep.path} className="py-2.5 space-y-0.5">
-                <div className="flex items-center gap-2 font-mono">
-                  <span
-                    className={`font-semibold w-10 shrink-0 ${
-                      ep.method === 'GET' ? 'text-blue-700' : 'text-emerald-700'
-                    }`}
-                  >
-                    {ep.method}
-                  </span>
-                  <span className="text-slate-900 font-medium">{ep.path}</span>
+
+          <div className="pt-3 border-t border-slate-100">
+            <h4 className="text-xs font-semibold text-slate-700 mb-2">
+              Optional Future Self-Hosted Backend Endpoints (Meta Graph API + Ollama)
+            </h4>
+            <div className="divide-y divide-slate-100 text-xs">
+              {FUTURE_BACKEND_ENDPOINTS.map((ep) => (
+                <div key={ep.path} className="py-2 space-y-0.5">
+                  <div className="flex items-center gap-2 font-mono">
+                    <span
+                      className={`font-semibold w-10 shrink-0 ${
+                        ep.method === 'GET' ? 'text-blue-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      {ep.method}
+                    </span>
+                    <span className="text-slate-900 font-medium">{ep.path}</span>
+                  </div>
+                  <div className="text-slate-600 pl-12">{ep.purpose}</div>
                 </div>
-                <div className="text-slate-600 pl-12">
-                  {ep.purpose} · <span className="text-slate-500">{ep.sparkOptimization}</span>
-                </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
         </div>
 
@@ -502,10 +739,10 @@ export default function SettingsView({
           <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
             <Database className="h-4.5 w-4.5 text-blue-600" />
             <h3 className="font-display text-base font-semibold text-slate-900">
-              โครงสร้าง Cloud Firestore Collections (6 Collections)
+              โครงสร้าง Cloud Firestore Collections (7 Collections)
             </h3>
           </div>
-          <pre className="p-4 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto leading-relaxed max-h-96">
+          <pre className="p-4 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto leading-relaxed max-h-[460px]">
             {FIRESTORE_COLLECTION_SPEC}
           </pre>
         </div>
