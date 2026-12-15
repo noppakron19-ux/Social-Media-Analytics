@@ -23,7 +23,7 @@ The script has its own `scripts/package.json` and lockfile; these dependencies a
 
 1. Copy `scripts/.env.example` to `scripts/.env`.
 2. Set `META_PAGE_ACCESS_TOKEN` to the Page Access Token from your Meta authorization flow. Never put it in a `VITE_*` variable or the React app.
-3. Set `FIREBASE_PROJECT_ID=social-media-analyze` and `GOOGLE_APPLICATION_CREDENTIALS` to the absolute path of a service account JSON created for that same Firebase project. Keep the JSON outside this repository. The script rejects any other project ID and checks the service account's `project_id` before it makes Meta requests or Firestore writes.
+3. Set `FIREBASE_PROJECT_ID=social-media-analyze` and `FIREBASE_DATABASE_ID=ai-studio-socialmediaanaly-6c9cc455-c8ae-4f90-9f7a-ddfa63c5f966`. Set `GOOGLE_APPLICATION_CREDENTIALS` to the absolute path of a service account JSON created for that same Firebase project. Keep the JSON outside this repository. The script validates the configured project, database ID, and service account before making Meta requests or Firestore writes.
 
 The root `.gitignore` excludes `scripts/.env` and service-account JSON file patterns. Do not commit either credential.
 
@@ -35,7 +35,7 @@ From the repository root:
 npm run sync:facebook
 ```
 
-The script calls Meta's `/{page-id}/published_posts` edge, follows `paging.next`, deduplicates the fetched rows by Facebook Post ID, and writes batches of up to 450 documents to `posts/{postId}`. It reports fetched unique, inserted, and updated counts. Re-running the script updates the same document IDs instead of creating duplicates.
+Before calling Meta, the script verifies that the configured Firestore database is reachable with a read-only metadata request. It then calls Meta's `/{page-id}/published_posts` edge, follows `paging.next`, deduplicates the fetched rows by Facebook Post ID, and writes batches of up to 450 documents to `posts/{postId}`. Firestore errors identify the operation, collection, batch, and affected document IDs without logging credentials. It reports fetched unique, inserted, and updated counts. Re-running the script updates the same document IDs instead of creating duplicates.
 
 The stored document follows the existing `FirestorePostDoc` model. Meta summary counts are requested for shares, likes, and comments; a count missing from the response is stored as zero to satisfy the current model. `mediaUrl` is null because this script does not download media. Posts start with `categoryId: cat-10`, `analyzed: false`, and `analysisStatus: pending` for the existing analysis workflow.
 

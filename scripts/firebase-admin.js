@@ -6,9 +6,12 @@ const { cert, getApps, initializeApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 
 const EXPECTED_FIREBASE_PROJECT_ID = 'social-media-analyze';
+const EXPECTED_FIREBASE_DATABASE_ID =
+  'ai-studio-socialmediaanaly-6c9cc455-c8ae-4f90-9f7a-ddfa63c5f966';
 
 function getAdminFirestore() {
   const projectId = process.env.FIREBASE_PROJECT_ID?.trim();
+  const databaseId = process.env.FIREBASE_DATABASE_ID?.trim();
   const credentialsSetting = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
 
   if (!projectId) {
@@ -17,6 +20,14 @@ function getAdminFirestore() {
   if (projectId !== EXPECTED_FIREBASE_PROJECT_ID) {
     throw new Error(
       `FIREBASE_PROJECT_ID must be "${EXPECTED_FIREBASE_PROJECT_ID}". No Firestore connection or writes were made.`
+    );
+  }
+  if (!databaseId) {
+    throw new Error('Missing FIREBASE_DATABASE_ID in scripts/.env.');
+  }
+  if (databaseId !== EXPECTED_FIREBASE_DATABASE_ID) {
+    throw new Error(
+      `FIREBASE_DATABASE_ID must be "${EXPECTED_FIREBASE_DATABASE_ID}". No Firestore connection or writes were made.`
     );
   }
   if (!credentialsSetting) {
@@ -58,7 +69,7 @@ function getAdminFirestore() {
       projectId,
     });
 
-  return getFirestore(app);
+  return getFirestore(app, databaseId);
 }
 
 module.exports = { getAdminFirestore };

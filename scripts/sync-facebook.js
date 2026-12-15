@@ -1,11 +1,17 @@
 'use strict';
 
 const path = require('node:path');
-require('dotenv').config({ path: path.join(__dirname, '.env') });
+const inheritedMetaToken = Object.hasOwn(process.env, 'META_PAGE_ACCESS_TOKEN')
+  ? process.env.META_PAGE_ACCESS_TOKEN.trim()
+  : null;
+const scriptEnv = require('dotenv').config({ path: path.join(__dirname, '.env') });
+const scriptFileMetaToken = scriptEnv.parsed?.META_PAGE_ACCESS_TOKEN?.trim();
 
 const { getAdminFirestore } = require('./firebase-admin');
 
 const POSTS_COLLECTION = 'posts';
+const FIREBASE_DATABASE_ID =
+  'ai-studio-socialmediaanaly-6c9cc455-c8ae-4f90-9f7a-ddfa63c5f966';
 const MAX_BATCH_WRITES = 450;
 const DEFAULT_PAGE_SIZE = 100;
 const GRAPH_HOST = 'graph.facebook.com';
@@ -38,6 +44,18 @@ function validateConfig() {
   if (!/^v\d+\.\d+$/.test(version)) {
     throw new Error('META_GRAPH_API_VERSION must look like v27.0.');
   }
+  if (/\s/.test(accessToken)) {
+    throw new Error('META_PAGE_ACCESS_TOKEN has an invalid format (whitespace is not allowed). Token value hidden.');
+  }
+  if (
+    inheritedMetaToken !== null &&
+    scriptFileMetaToken &&
+    inheritedMetaToken !== scriptFileMetaToken
+  ) {
+    throw new Error(
+      'META_PAGE_ACCESS_TOKEN differs between the process environment and scripts/.env. Remove the conflict; token values are hidden.'
+    );
+  }
   if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
     throw new Error('META_PAGE_SIZE must be an integer from 1 to 100.');
   }
@@ -45,16 +63,64 @@ function validateConfig() {
   return { pageId, accessToken, version, pageSize };
 }
 
+function sanitizeLogText(value, accessToken = process.env.META_PAGE_ACCESS_TOKEN) {
+  let text = String(value ?? '');
+  const token = accessToken?.trim();
+  if (token) {
+    text = text.split(token).join('[REDACTED]');
+    try {
+      text = text.split(encodeURIComponent(token)).join('[REDACTED]');
+    } catch {
+      // Keep sanitization best-effort if the token contains malformed URI characters.
+    }
+  }
+
+  return text
+    .replace(/(authorization\s*[:=]\s*(?:bearer\s+)?)[^\s,;]+/gi, '$1[REDACTED]')
+    .replace(/(bearer\s+)[^\s,;]+/gi, '$1[REDACTED]')
+    .replace(/([?&]access_token=)[^&\s]+/gi, '$1[REDACTED]');
+}
+
 function graphErrorMessage(payload, status) {
-  const graphError = payload?.error;
-  if (graphError?.code === 190) {
-    return 'Meta rejected the Page Access Token (expired, revoked, or invalid). Re-authorize the Page and replace META_PAGE_ACCESS_TOKEN in scripts/.env.';
+  const graphError = payload?.error ?? {};
+  const errorMessage =
+    typeof graphError.message === 'string' && graphError.message.trim()
+      ? graphError.message
+      : 'No Meta error message was provided.';
+  const traceId = graphError.fbtrace_id ?? payload?.fbtrace_id;
+
+  return [
+    'Meta Graph API request failed:',
+    `HTTP Status: ${status}`,
+    `Meta Error Code: ${graphError.code ?? 'N/A'}`,
+    `Meta Error Subcode: ${graphError.error_subcode ?? 'N/A'}`,
+    `Meta Error Type: ${graphError.type ?? 'N/A'}`,
+    `Meta Error Message: ${sanitizeLogText(errorMessage)}`,
+    `FB Trace ID: ${traceId ? sanitizeLogText(traceId) : 'N/A'}`,
+  ].join('\n');
+}
+
+function firestoreOperationError(operation, collection, batchNumber, documentIds, error) {
+  const code = error?.code ?? error?.status ?? error?.name ?? 'unknown';
+  const detail = sanitizeLogText(error?.message ?? 'No error message provided.');
+  const ids = documentIds.length > 0 ? documentIds.join(',') : '(none)';
+  return new Error(
+    `Firestore ${operation} failed; database=${FIREBASE_DATABASE_ID}; collection=${collection}; batch=${batchNumber}; documentIds=[${ids}]; code=${code}; message=${detail}`
+  );
+}
+
+async function verifyFirestoreConnection(db) {
+  try {
+    await db.listCollections();
+  } catch (error) {
+    throw firestoreOperationError(
+      'preflight listCollections',
+      '(database metadata)',
+      0,
+      [],
+      error
+    );
   }
-  if (graphError?.code === 10 || graphError?.code === 200) {
-    return 'Meta denied this request. Check that the token belongs to this Page and has the required Page permissions/tasks.';
-  }
-  const detail = typeof graphError?.message === 'string' ? graphError.message : `HTTP ${status}`;
-  return `Meta Graph API request failed: ${detail}`;
 }
 
 function buildInitialUrl({ pageId, version, pageSize }) {
@@ -219,8 +285,19 @@ async function upsertPosts(db, posts) {
   const existingById = new Map();
 
   for (let start = 0; start < refs.length; start += MAX_BATCH_WRITES) {
-    const snapshots = await db.getAll(...refs.slice(start, start + MAX_BATCH_WRITES));
-    for (const snapshot of snapshots) existingById.set(snapshot.id, snapshot.exists);
+    const refChunk = refs.slice(start, start + MAX_BATCH_WRITES);
+    try {
+      const snapshots = await db.getAll(...refChunk);
+      for (const snapshot of snapshots) existingById.set(snapshot.id, snapshot.exists);
+    } catch (error) {
+      throw firestoreOperationError(
+        'getAll',
+        POSTS_COLLECTION,
+        Math.floor(start / MAX_BATCH_WRITES) + 1,
+        refChunk.map((ref) => ref.id),
+        error
+      );
+    }
   }
 
   let inserted = 0;
@@ -232,7 +309,17 @@ async function upsertPosts(db, posts) {
       const ref = db.collection(POSTS_COLLECTION).doc(post.postId);
       batch.set(ref, post, { merge: true });
     }
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (error) {
+      throw firestoreOperationError(
+        'batch.commit',
+        POSTS_COLLECTION,
+        Math.floor(start / MAX_BATCH_WRITES) + 1,
+        chunk.map((post) => post.postId),
+        error
+      );
+    }
 
     for (const post of chunk) {
       if (existingById.get(post.postId)) updated += 1;
@@ -247,9 +334,22 @@ async function main() {
   const config = validateConfig();
   const firebaseProjectId = requiredEnv('FIREBASE_PROJECT_ID');
   const db = getAdminFirestore();
+  await verifyFirestoreConnection(db);
 
   process.stdout.write(
+    `Firestore preflight succeeded. Project: ${firebaseProjectId}; database: ${FIREBASE_DATABASE_ID}.\n`
+  );
+  process.stdout.write(
     `Starting Facebook Page sync. Page ID: ${config.pageId}; Firebase project: ${firebaseProjectId}.\n`
+  );
+  process.stdout.write(
+    `Meta token configuration: present; value hidden; source: ${
+      inheritedMetaToken !== null && scriptFileMetaToken
+        ? 'process environment and scripts/.env (matching values)'
+        : inheritedMetaToken !== null
+          ? 'process environment'
+          : 'scripts/.env'
+    }. Token type cannot be verified locally.\n`
   );
   const posts = await fetchAllPosts(config);
   const result = await upsertPosts(db, posts);
@@ -260,9 +360,9 @@ async function main() {
 }
 
 main().catch((error) => {
-  const token = process.env.META_PAGE_ACCESS_TOKEN;
-  let message = error instanceof Error ? error.message : 'Unknown sync failure.';
-  if (token) message = message.split(token).join('[REDACTED]');
+  const message = sanitizeLogText(
+    error instanceof Error ? error.message : 'Unknown sync failure.'
+  );
   process.stderr.write(`Facebook sync failed: ${message}\n`);
   process.exitCode = 1;
 });
