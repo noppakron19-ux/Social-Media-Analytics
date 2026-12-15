@@ -1,6 +1,6 @@
 import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
-import { Auth, getAuth } from 'firebase/auth';
-import { Firestore, getFirestore } from 'firebase/firestore';
+import { doc, Firestore, getDocFromServer, getFirestore } from 'firebase/firestore';
+import firebaseAppletConfig from '../../firebase-applet-config.json';
 
 export interface PublicFirebaseConfig {
   apiKey: string;
@@ -10,11 +10,25 @@ export interface PublicFirebaseConfig {
   databaseId?: string;
 }
 
-/**
- * Reads ONLY Vite public client environment variables (VITE_FIREBASE_*).
- * NEVER hardcodes Firebase keys or includes Admin SDK Service Account credentials.
- */
-export function getPublicFirebaseConfig(): PublicFirebaseConfig | null {
+export type FirebaseConfigSource = 'env' | 'firebase-applet-config.json' | 'none';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authMode: 'unauthenticated';
+}
+
+function readEnvConfig(): PublicFirebaseConfig | null {
   const apiKey = (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim();
   const authDomain = (
     import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined
@@ -40,13 +54,55 @@ export function getPublicFirebaseConfig(): PublicFirebaseConfig | null {
   };
 }
 
+function readAppletJsonConfig(): PublicFirebaseConfig | null {
+  const cfg = firebaseAppletConfig as {
+    apiKey?: string;
+    authDomain?: string;
+    projectId?: string;
+    appId?: string;
+    firestoreDatabaseId?: string;
+  };
+
+  if (
+    !cfg?.apiKey ||
+    !cfg?.authDomain ||
+    !cfg?.projectId ||
+    !cfg?.appId ||
+    cfg.projectId === 'remixed-project-id'
+  ) {
+    return null;
+  }
+
+  return {
+    apiKey: cfg.apiKey,
+    authDomain: cfg.authDomain,
+    projectId: cfg.projectId,
+    appId: cfg.appId,
+    databaseId: cfg.firestoreDatabaseId || undefined,
+  };
+}
+
+export function getFirebaseConfigSource(): FirebaseConfigSource {
+  if (readEnvConfig()) return 'env';
+  if (readAppletJsonConfig()) return 'firebase-applet-config.json';
+  return 'none';
+}
+
+/**
+ * Reads public Firebase Web SDK config from VITE_FIREBASE_* env vars first (for Vercel),
+ * falling back to firebase-applet-config.json provisioned by AI Studio.
+ * NEVER hardcodes Admin SDK Service Account credentials.
+ */
+export function getPublicFirebaseConfig(): PublicFirebaseConfig | null {
+  return readEnvConfig() ?? readAppletJsonConfig();
+}
+
 export function hasFirebaseConfig(): boolean {
   return getPublicFirebaseConfig() !== null;
 }
 
 let cachedApp: FirebaseApp | null = null;
 let cachedDb: Firestore | null = null;
-let cachedAuth: Auth | null = null;
 
 export function getFirebaseApp(): FirebaseApp | null {
   if (cachedApp) return cachedApp;
@@ -79,40 +135,116 @@ export function getFirestoreDb(): Firestore | null {
   return cachedDb;
 }
 
-export function getFirebaseAuth(): Auth | null {
-  if (cachedAuth) return cachedAuth;
-  const app = getFirebaseApp();
-  if (!app) return null;
+/**
+ * Structured Firestore error wrapper.
+ */
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authMode: 'unauthenticated',
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
 
-  cachedAuth = getAuth(app);
-  return cachedAuth;
+/**
+ * Startup Firestore connection validation per error-handling-and-sdk.md.
+ */
+export async function testFirestoreConnection(): Promise<{
+  reachable: boolean;
+  error?: string;
+}> {
+  const db = getFirestoreDb();
+  if (!db) {
+    return { reachable: false, error: 'Firebase configuration not found' };
+  }
+
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return { reachable: true };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes('the client is offline')
+    ) {
+      console.error('Please check your Firebase configuration.');
+      return {
+        reachable: false,
+        error: 'การเชื่อมต่อ Firestore ล้มเหลว (the client is offline)',
+      };
+    }
+    return { reachable: true };
+  }
 }
 
 export function getEnvStatusChecklist() {
+  const source = getFirebaseConfigSource();
+  const resolved = getPublicFirebaseConfig();
   return [
     {
       key: 'VITE_FIREBASE_API_KEY',
       present: Boolean(
-        (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim()
+        (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim() ||
+          (source === 'firebase-applet-config.json' && resolved?.apiKey)
       ),
+      fromFallback:
+        !(import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim() &&
+        source === 'firebase-applet-config.json',
     },
     {
       key: 'VITE_FIREBASE_AUTH_DOMAIN',
       present: Boolean(
-        (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined)?.trim()
+        (
+          import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined
+        )?.trim() ||
+          (source === 'firebase-applet-config.json' && resolved?.authDomain)
       ),
+      fromFallback:
+        !(
+          import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined
+        )?.trim() && source === 'firebase-applet-config.json',
     },
     {
       key: 'VITE_FIREBASE_PROJECT_ID',
       present: Boolean(
-        (import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined)?.trim()
+        (
+          import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined
+        )?.trim() ||
+          (source === 'firebase-applet-config.json' && resolved?.projectId)
       ),
+      fromFallback:
+        !(
+          import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined
+        )?.trim() && source === 'firebase-applet-config.json',
     },
     {
       key: 'VITE_FIREBASE_APP_ID',
       present: Boolean(
-        (import.meta.env.VITE_FIREBASE_APP_ID as string | undefined)?.trim()
+        (import.meta.env.VITE_FIREBASE_APP_ID as string | undefined)?.trim() ||
+          (source === 'firebase-applet-config.json' && resolved?.appId)
       ),
+      fromFallback:
+        !(import.meta.env.VITE_FIREBASE_APP_ID as string | undefined)?.trim() &&
+        source === 'firebase-applet-config.json',
+    },
+    {
+      key: 'VITE_FIREBASE_DATABASE_ID',
+      present: Boolean(
+        (
+          import.meta.env.VITE_FIREBASE_DATABASE_ID as string | undefined
+        )?.trim() ||
+          (source === 'firebase-applet-config.json' && resolved?.databaseId)
+      ),
+      fromFallback:
+        !(
+          import.meta.env.VITE_FIREBASE_DATABASE_ID as string | undefined
+        )?.trim() && source === 'firebase-applet-config.json',
     },
   ];
 }

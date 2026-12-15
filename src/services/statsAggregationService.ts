@@ -25,6 +25,34 @@ export function clearStatsMemoryCache(): void {
   statsQueryCache.clear();
 }
 
+function buildDailyStatsSignature(dailyStats: DailyStat[]): string {
+  let totalPostsSum = 0;
+  let categorySumTotal = 0;
+  for (const d of dailyStats) {
+    totalPostsSum += d.totalPosts;
+    for (const val of Object.values(d.categorySummary)) {
+      if (val) categorySumTotal += val * (d.date.charCodeAt(8) + d.date.charCodeAt(9));
+    }
+  }
+  return `${dailyStats.length}:${totalPostsSum}:${categorySumTotal}:${
+    dailyStats[0]?.date ?? ''
+  }:${dailyStats[dailyStats.length - 1]?.date ?? ''}`;
+}
+
+function buildMonthlyStatsSignature(monthlyStats: MonthlyStat[]): string {
+  let totalPostsSum = 0;
+  let categorySumTotal = 0;
+  for (const m of monthlyStats) {
+    totalPostsSum += m.totalPosts;
+    for (const val of Object.values(m.categorySummary)) {
+      if (val) categorySumTotal += val * (m.month.charCodeAt(5) + m.month.charCodeAt(6));
+    }
+  }
+  return `${monthlyStats.length}:${totalPostsSum}:${categorySumTotal}:${
+    monthlyStats[0]?.month ?? ''
+  }:${monthlyStats[monthlyStats.length - 1]?.month ?? ''}`;
+}
+
 /**
  * Aggregates raw posts into compact `daily_stats` documents (1 doc per day).
  * Always deduplicates by `postId` first (idempotent) so counts never double-count.
@@ -89,8 +117,8 @@ export function buildMonthlyStatsCollection(posts: Post[]): MonthlyStat[] {
 }
 
 /**
- * Queries pre-aggregated `daily_stats` documents for a date range with in-memory caching,
- * avoiding full-collection reads on the `posts` collection.
+ * Queries pre-aggregated `daily_stats` documents for a date range with content-hashed caching,
+ * avoiding stale results when post counts or categories change within the same dates.
  */
 export function queryDailyStatsRange(
   dailyStats: DailyStat[],
@@ -98,9 +126,8 @@ export function queryDailyStatsRange(
   endDate: string,
   useMemoryCache = true
 ): DailyStat[] {
-  const cacheKey = `daily:${dailyStats.length}:${dailyStats[0]?.date ?? ''}:${
-    dailyStats[dailyStats.length - 1]?.date ?? ''
-  }:${startDate}:${endDate}`;
+  const sig = buildDailyStatsSignature(dailyStats);
+  const cacheKey = `daily:${sig}:${startDate}:${endDate}`;
 
   if (useMemoryCache && statsQueryCache.has(cacheKey)) {
     return statsQueryCache.get(cacheKey) as DailyStat[];
@@ -121,7 +148,7 @@ export function queryDailyStatsRange(
 }
 
 /**
- * Queries pre-aggregated `monthly_stats` documents for a month range with in-memory caching.
+ * Queries pre-aggregated `monthly_stats` documents for a month range with content-hashed caching.
  */
 export function queryMonthlyStatsRange(
   monthlyStats: MonthlyStat[],
@@ -131,7 +158,8 @@ export function queryMonthlyStatsRange(
 ): MonthlyStat[] {
   const startMonth = startDate ? startDate.slice(0, 7) : '';
   const endMonth = endDate ? endDate.slice(0, 7) : '';
-  const cacheKey = `monthly:${monthlyStats.length}:${monthlyStats[0]?.month ?? ''}:${startMonth}:${endMonth}`;
+  const sig = buildMonthlyStatsSignature(monthlyStats);
+  const cacheKey = `monthly:${sig}:${startMonth}:${endMonth}`;
 
   if (useMemoryCache && statsQueryCache.has(cacheKey)) {
     return statsQueryCache.get(cacheKey) as MonthlyStat[];

@@ -112,23 +112,40 @@ export default function PagesView({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!pageName.trim() || !pageId.trim()) {
+    const trimmedPageId = pageId.trim();
+    const trimmedPageName = pageName.trim();
+    if (!trimmedPageName || !trimmedPageId) {
       setFormError('กรุณากรอกชื่อเพจและ Facebook Page ID ให้ครบถ้วน');
       return;
     }
 
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(trimmedPageId)) {
+      setFormError(
+        'Page ID ต้องประกอบด้วยตัวอักษรภาษาอังกฤษ ตัวเลข _ หรือ - เท่านั้น (ไม่เกิน 64 ตัวอักษร)'
+      );
+      return;
+    }
+
+    if (trimmedPageName.length > 255) {
+      setFormError('ชื่อเพจต้องมีความยาวไม่เกิน 255 ตัวอักษร');
+      return;
+    }
+
+    const finalPageUrl = (
+      pageUrl.trim() || `https://www.facebook.com/${trimmedPageId}`
+    ).slice(0, 512);
     const parsedFollowers = Math.max(0, Number(followersCount) || 0);
 
     if (modalMode === 'add') {
-      const duplicate = pages.some((p) => p.pageId === pageId.trim());
+      const duplicate = pages.some((p) => p.pageId === trimmedPageId);
       if (duplicate) {
         setFormError('Page ID นี้มีอยู่ในระบบแล้ว');
         return;
       }
       onAddPage({
-        pageId: pageId.trim(),
-        pageName: pageName.trim(),
-        pageUrl: pageUrl.trim() || `https://www.facebook.com/${pageId.trim()}`,
+        pageId: trimmedPageId,
+        pageName: trimmedPageName,
+        pageUrl: finalPageUrl,
         isActive: status !== 'paused',
         accessTokenConfiguredOnBackend: false,
         lastSyncAt: null,
@@ -139,9 +156,8 @@ export default function PagesView({
       });
     } else if (modalMode === 'edit' && editingId) {
       onUpdatePage(editingId, {
-        pageId: pageId.trim(),
-        pageName: pageName.trim(),
-        pageUrl: pageUrl.trim(),
+        pageName: trimmedPageName,
+        pageUrl: finalPageUrl,
         isActive: status !== 'paused',
         categoryLabel: categoryLabel.trim(),
         followersCount: parsedFollowers,

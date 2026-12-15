@@ -5,12 +5,12 @@
       "description": "Tracked Facebook Page metadata without storing access tokens.",
       "type": "object",
       "properties": {
-        "pageId": { "type": "string", "maxLength": 64 },
-        "pageName": { "type": "string", "maxLength": 255 },
+        "pageId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pageName": { "type": "string", "minLength": 1, "maxLength": 255 },
         "pageUrl": { "type": "string", "maxLength": 512 },
         "isActive": { "type": "boolean" },
-        "lastSyncAt": { "type": "string", "format": "date-time" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "lastSyncAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
       "required": ["pageId", "pageName", "pageUrl", "isActive", "createdAt"]
     },
@@ -19,17 +19,17 @@
       "description": "Deduplicated Facebook post (1 Post ID = 1 doc) storing media URLs only.",
       "type": "object",
       "properties": {
-        "postId": { "type": "string", "maxLength": 128 },
-        "pageId": { "type": "string", "maxLength": 64 },
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pageId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "message": { "type": "string", "maxLength": 10000 },
-        "createdTime": { "type": "string", "format": "date-time" },
+        "createdTime": { "type": "string", "format": "date-time", "maxLength": 64 },
         "postType": {
           "type": "string",
           "enum": ["text", "photo", "video", "reels", "link", "shared", "unknown"]
         },
         "permalinkUrl": { "type": "string", "maxLength": 1024 },
         "mediaUrl": { "type": "string", "maxLength": 1024 },
-        "categoryId": { "type": "string", "maxLength": 32 },
+        "categoryId": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "likeCount": { "type": "number" },
         "commentCount": { "type": "number" },
         "shareCount": { "type": "number" },
@@ -38,14 +38,16 @@
           "type": "string",
           "enum": ["pending", "processing", "completed", "failed"]
         },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
       "required": [
         "postId",
         "pageId",
+        "message",
         "createdTime",
         "postType",
         "permalinkUrl",
+        "categoryId",
         "likeCount",
         "commentCount",
         "shareCount",
@@ -59,8 +61,8 @@
       "description": "Content topic category definition.",
       "type": "object",
       "properties": {
-        "categoryId": { "type": "string", "maxLength": 32 },
-        "categoryName": { "type": "string", "maxLength": 120 },
+        "categoryId": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "description": { "type": "string", "maxLength": 500 }
       },
       "required": ["categoryId", "categoryName", "description"]
@@ -70,14 +72,14 @@
       "description": "AI topic classification, Thai summary, and extracted keywords stored once per post.",
       "type": "object",
       "properties": {
-        "postId": { "type": "string", "maxLength": 128 },
-        "categoryId": { "type": "string", "maxLength": 32 },
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryId": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "aiSummary": { "type": "string", "maxLength": 1000 },
         "keywords": {
           "type": "array",
-          "items": { "type": "string" }
+          "description": "Bounded keyword list (max 20 items, max 100 chars per item)."
         },
-        "analyzedAt": { "type": "string", "format": "date-time" }
+        "analyzedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
       "required": ["postId", "categoryId", "aiSummary", "keywords", "analyzedAt"]
     },
@@ -86,7 +88,7 @@
       "description": "Pre-aggregated daily post, type, and category summaries for Spark Plan read optimization.",
       "type": "object",
       "properties": {
-        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "totalPosts": { "type": "number" },
         "postTypeSummary": { "type": "object" },
         "categorySummary": { "type": "object" }
@@ -98,7 +100,7 @@
       "description": "Pre-aggregated monthly post, type, and category summaries.",
       "type": "object",
       "properties": {
-        "month": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" },
+        "month": { "type": "string", "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
         "totalPosts": { "type": "number" },
         "postTypeSummary": { "type": "object" },
         "categorySummary": { "type": "object" }
@@ -110,7 +112,7 @@
       "description": "Page sync execution audit log (retained up to 90 days).",
       "type": "object",
       "properties": {
-        "pageId": { "type": "string", "maxLength": 64 },
+        "pageId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "syncStatus": {
           "type": "string",
           "enum": ["success", "partial", "failed", "mock_only"]
@@ -118,7 +120,7 @@
         "newPosts": { "type": "number" },
         "updatedPosts": { "type": "number" },
         "errorMessage": { "type": "string", "maxLength": 1000 },
-        "syncedAt": { "type": "string", "format": "date-time" }
+        "syncedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
       "required": ["pageId", "syncStatus", "newPosts", "updatedPosts", "syncedAt"]
     }

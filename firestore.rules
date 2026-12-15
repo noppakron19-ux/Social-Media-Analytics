@@ -1,29 +1,38 @@
 rules_version = '2';
 
-// Hardened Firestore Security Rules for Social Media Analytics (Firebase BaaS / Spark Plan)
-// - All reads require authenticated Firebase users (request.auth != null)
-// - Writes require verified Firebase Auth Custom Claims role ('admin' or 'analyst')
-// - Strict schema & size validation prevents quota abuse or unauthorized fields
-// - NEVER use allow read, write: if true;
+// Firestore Security Rules for Social Media Analytics (project: social-media-analyze)
+// Authentication is temporarily disabled per user request; strict schema, size,
+// key allowlists, immutability checks, and path ID validation remain enforced.
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function isSignedIn() {
-      return request.auth != null;
+    match /{document=**} {
+      allow read, write: if false;
     }
 
-    function hasRole(allowedRoles) {
-      return isSignedIn()
-        && ('role' in request.auth.token)
-        && (request.auth.token.role in allowedRoles);
+    // === Shared Primitives ===
+    function incoming() {
+      return request.resource.data;
     }
 
-    function isAdmin() {
-      return hasRole(['admin']);
+    function existing() {
+      return resource.data;
     }
 
-    function isAnalystOrAdmin() {
-      return hasRole(['admin', 'analyst']);
+    function hasValidRequestContext() {
+      return request.time is timestamp;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidShortId(id, maxLen) {
+      return id is string && id.size() > 0 && id.size() <= maxLen && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() > 0 && val.size() <= 64;
     }
 
     function isValidPostType(val) {
@@ -34,25 +43,24 @@ service cloud.firestore {
       return val in ['pending', 'processing', 'completed', 'failed'];
     }
 
-    match /facebook_pages/{pageId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isAnalystOrAdmin()
-        && request.resource.data.keys().hasAll(['pageId', 'pageName', 'pageUrl', 'isActive', 'createdAt'])
-        && request.resource.data.pageId == pageId
-        && request.resource.data.pageName is string
-        && request.resource.data.pageName.size() > 0
-        && request.resource.data.pageName.size() <= 255
-        && request.resource.data.pageUrl is string
-        && request.resource.data.pageUrl.size() <= 512
-        && request.resource.data.isActive is bool
-        && request.resource.data.createdAt is string;
-      allow delete: if isAdmin();
+    function isValidSyncStatus(val) {
+      return val in ['success', 'partial', 'failed', 'mock_only'];
     }
 
-    match /posts/{postId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isAnalystOrAdmin()
-        && request.resource.data.keys().hasAll([
+    // === Entity Validation Blueprints (synchronized with firebase-blueprint.json) ===
+    function isValidFacebookPage(data) {
+      return data.keys().hasAll(['pageId', 'pageName', 'pageUrl', 'isActive', 'createdAt'])
+        && data.keys().hasOnly(['pageId', 'pageName', 'pageUrl', 'isActive', 'lastSyncAt', 'createdAt'])
+        && isValidShortId(data.pageId, 64)
+        && data.pageName is string && data.pageName.size() > 0 && data.pageName.size() <= 255
+        && data.pageUrl is string && data.pageUrl.size() <= 512
+        && data.isActive is bool
+        && (!('lastSyncAt' in data) || data.lastSyncAt == null || isValidDateString(data.lastSyncAt))
+        && isValidDateString(data.createdAt);
+    }
+
+    function isValidPost(data) {
+      return data.keys().hasAll([
           'postId',
           'pageId',
           'message',
@@ -67,89 +75,203 @@ service cloud.firestore {
           'analysisStatus',
           'updatedAt'
         ])
-        && request.resource.data.postId == postId
-        && request.resource.data.pageId is string
-        && request.resource.data.message is string
-        && request.resource.data.message.size() <= 10000
-        && request.resource.data.createdTime is string
-        && isValidPostType(request.resource.data.postType)
-        && request.resource.data.permalinkUrl is string
-        && request.resource.data.permalinkUrl.size() <= 1024
-        && (request.resource.data.mediaUrl == null || (request.resource.data.mediaUrl is string && request.resource.data.mediaUrl.size() <= 1024))
-        && request.resource.data.likeCount is number && request.resource.data.likeCount >= 0
-        && request.resource.data.commentCount is number && request.resource.data.commentCount >= 0
-        && request.resource.data.shareCount is number && request.resource.data.shareCount >= 0
-        && request.resource.data.analyzed is bool
-        && isValidAnalysisStatus(request.resource.data.analysisStatus)
-        && request.resource.data.updatedAt is string;
-      allow delete: if isAdmin();
+        && data.keys().hasOnly([
+          'postId',
+          'pageId',
+          'message',
+          'createdTime',
+          'postType',
+          'permalinkUrl',
+          'mediaUrl',
+          'categoryId',
+          'likeCount',
+          'commentCount',
+          'shareCount',
+          'analyzed',
+          'analysisStatus',
+          'updatedAt'
+        ])
+        && isValidId(data.postId)
+        && isValidShortId(data.pageId, 64)
+        && data.message is string && data.message.size() <= 10000
+        && isValidDateString(data.createdTime)
+        && isValidPostType(data.postType)
+        && data.permalinkUrl is string && data.permalinkUrl.size() <= 1024
+        && (!('mediaUrl' in data) || data.mediaUrl == null || (data.mediaUrl is string && data.mediaUrl.size() <= 1024))
+        && isValidShortId(data.categoryId, 32)
+        && data.likeCount is number && data.likeCount >= 0
+        && data.commentCount is number && data.commentCount >= 0
+        && data.shareCount is number && data.shareCount >= 0
+        && data.analyzed is bool
+        && isValidAnalysisStatus(data.analysisStatus)
+        && isValidDateString(data.updatedAt);
     }
 
-    match /categories/{categoryId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isAdmin()
-        && request.resource.data.keys().hasAll(['categoryId', 'categoryName', 'description'])
-        && request.resource.data.categoryId == categoryId
-        && request.resource.data.categoryName is string
-        && request.resource.data.categoryName.size() <= 120
-        && request.resource.data.description is string
-        && request.resource.data.description.size() <= 500;
-      allow delete: if isAdmin();
+    function isValidCategory(data) {
+      return data.keys().hasAll(['categoryId', 'categoryName', 'description'])
+        && data.keys().hasOnly(['categoryId', 'categoryName', 'description'])
+        && isValidShortId(data.categoryId, 32)
+        && data.categoryName is string && data.categoryName.size() > 0 && data.categoryName.size() <= 120
+        && data.description is string && data.description.size() <= 500;
     }
 
-    match /post_analysis/{postId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isAnalystOrAdmin()
-        && request.resource.data.keys().hasAll(['postId', 'categoryId', 'aiSummary', 'keywords', 'analyzedAt'])
-        && request.resource.data.postId == postId
-        && request.resource.data.categoryId is string
-        && request.resource.data.aiSummary is string
-        && request.resource.data.aiSummary.size() <= 1000
-        && request.resource.data.keywords is list
-        && request.resource.data.keywords.size() <= 20
-        && request.resource.data.analyzedAt is string;
-      allow delete: if isAdmin();
+    function isValidPostAnalysis(data) {
+      return data.keys().hasAll(['postId', 'categoryId', 'aiSummary', 'keywords', 'analyzedAt'])
+        && data.keys().hasOnly(['postId', 'categoryId', 'aiSummary', 'keywords', 'analyzedAt'])
+        && isValidId(data.postId)
+        && isValidShortId(data.categoryId, 32)
+        && data.aiSummary is string && data.aiSummary.size() <= 1000
+        && data.keywords is list
+        && data.keywords.size() <= 20
+        && (data.keywords.size() == 0 || (data.keywords[0] is string && data.keywords[0].size() <= 100))
+        && isValidDateString(data.analyzedAt);
     }
 
-    match /daily_stats/{dateId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isAnalystOrAdmin()
-        && request.resource.data.keys().hasAll(['date', 'totalPosts', 'postTypeSummary', 'categorySummary'])
-        && request.resource.data.date == dateId
-        && request.resource.data.totalPosts is number
-        && request.resource.data.totalPosts >= 0
-        && request.resource.data.postTypeSummary is map
-        && request.resource.data.categorySummary is map;
-      allow delete: if isAdmin();
+    function isValidDailyStat(data) {
+      return data.keys().hasAll(['date', 'totalPosts', 'postTypeSummary', 'categorySummary'])
+        && data.keys().hasOnly(['date', 'totalPosts', 'postTypeSummary', 'categorySummary'])
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.totalPosts is number && data.totalPosts >= 0
+        && data.postTypeSummary is map
+        && data.categorySummary is map;
     }
 
-    match /monthly_stats/{monthId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isAnalystOrAdmin()
-        && request.resource.data.keys().hasAll(['month', 'totalPosts', 'postTypeSummary', 'categorySummary'])
-        && request.resource.data.month == monthId
-        && request.resource.data.totalPosts is number
-        && request.resource.data.totalPosts >= 0
-        && request.resource.data.postTypeSummary is map
-        && request.resource.data.categorySummary is map;
-      allow delete: if isAdmin();
+    function isValidMonthlyStat(data) {
+      return data.keys().hasAll(['month', 'totalPosts', 'postTypeSummary', 'categorySummary'])
+        && data.keys().hasOnly(['month', 'totalPosts', 'postTypeSummary', 'categorySummary'])
+        && data.month is string && data.month.size() == 7 && data.month.matches('^\\d{4}-\\d{2}$')
+        && data.totalPosts is number && data.totalPosts >= 0
+        && data.postTypeSummary is map
+        && data.categorySummary is map;
     }
 
-    match /sync_logs/{logId} {
-      allow get, list: if isSignedIn();
-      allow create: if isAnalystOrAdmin()
-        && request.resource.data.keys().hasAll(['pageId', 'syncStatus', 'newPosts', 'updatedPosts', 'syncedAt'])
-        && request.resource.data.syncStatus in ['success', 'partial', 'failed', 'mock_only']
-        && request.resource.data.newPosts is number && request.resource.data.newPosts >= 0
-        && request.resource.data.updatedPosts is number && request.resource.data.updatedPosts >= 0
-        && request.resource.data.syncedAt is string;
-      allow update: if false;
-      allow delete: if isAdmin();
+    function isValidSyncLog(data) {
+      return data.keys().hasAll(['pageId', 'syncStatus', 'newPosts', 'updatedPosts', 'syncedAt'])
+        && data.keys().hasOnly(['pageId', 'syncStatus', 'newPosts', 'updatedPosts', 'errorMessage', 'syncedAt'])
+        && isValidShortId(data.pageId, 64)
+        && isValidSyncStatus(data.syncStatus)
+        && data.newPosts is number && data.newPosts >= 0
+        && data.updatedPosts is number && data.updatedPosts >= 0
+        && (!('errorMessage' in data) || data.errorMessage == null || (data.errorMessage is string && data.errorMessage.size() <= 1000))
+        && isValidDateString(data.syncedAt);
     }
 
-    // Default deny for any undeclared collections
-    match /{document=**} {
+    // Users collection remains locked while Authentication is disabled
+    match /users/{userId} {
       allow read, write: if false;
+    }
+
+    // === 1. Tracked Facebook Pages ===
+    match /facebook_pages/{pageId} {
+      allow get: if isValidId(pageId);
+      allow list: if hasValidRequestContext();
+      allow create: if isValidId(pageId)
+        && isValidFacebookPage(incoming())
+        && incoming().pageId == pageId;
+      allow update: if isValidId(pageId)
+        && isValidFacebookPage(incoming())
+        && incoming().pageId == existing().pageId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['pageName', 'pageUrl', 'isActive', 'lastSyncAt']);
+      allow delete: if isValidId(pageId);
+    }
+
+    // === 2. Deduplicated Posts ===
+    match /posts/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if hasValidRequestContext();
+      allow create: if isValidId(postId)
+        && isValidPost(incoming())
+        && incoming().postId == postId;
+      allow update: if isValidId(postId)
+        && isValidPost(incoming())
+        && incoming().postId == existing().postId
+        && incoming().pageId == existing().pageId
+        && incoming().createdTime == existing().createdTime
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'analyzed', 'analysisStatus', 'updatedAt'])
+          ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'message',
+            'postType',
+            'permalinkUrl',
+            'mediaUrl',
+            'categoryId',
+            'likeCount',
+            'commentCount',
+            'shareCount',
+            'analyzed',
+            'analysisStatus',
+            'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    // === 3. Categories Taxonomy ===
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if hasValidRequestContext();
+      allow create: if isValidId(categoryId)
+        && isValidCategory(incoming())
+        && incoming().categoryId == categoryId;
+      allow update: if isValidId(categoryId)
+        && isValidCategory(incoming())
+        && incoming().categoryId == existing().categoryId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['categoryName', 'description']);
+      allow delete: if false;
+    }
+
+    // === 4. AI Post Analysis ===
+    match /post_analysis/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if hasValidRequestContext();
+      allow create: if isValidId(postId)
+        && isValidPostAnalysis(incoming())
+        && incoming().postId == postId;
+      allow update: if isValidId(postId)
+        && isValidPostAnalysis(incoming())
+        && incoming().postId == existing().postId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'aiSummary', 'keywords', 'analyzedAt']);
+      allow delete: if false;
+    }
+
+    // === 5. Pre-Aggregated Daily Stats ===
+    match /daily_stats/{dateId} {
+      allow get: if isValidId(dateId);
+      allow list: if hasValidRequestContext();
+      allow create: if isValidId(dateId)
+        && isValidDailyStat(incoming())
+        && incoming().date == dateId;
+      allow update: if isValidId(dateId)
+        && isValidDailyStat(incoming())
+        && incoming().date == existing().date
+        && incoming().diff(existing()).affectedKeys().hasOnly(['totalPosts', 'postTypeSummary', 'categorySummary']);
+      allow delete: if false;
+    }
+
+    // === 6. Pre-Aggregated Monthly Stats ===
+    match /monthly_stats/{monthId} {
+      allow get: if isValidId(monthId);
+      allow list: if hasValidRequestContext();
+      allow create: if isValidId(monthId)
+        && isValidMonthlyStat(incoming())
+        && incoming().month == monthId;
+      allow update: if isValidId(monthId)
+        && isValidMonthlyStat(incoming())
+        && incoming().month == existing().month
+        && incoming().diff(existing()).affectedKeys().hasOnly(['totalPosts', 'postTypeSummary', 'categorySummary']);
+      allow delete: if false;
+    }
+
+    // === 7. Sync Audit Logs (Append-Only) ===
+    match /sync_logs/{logId} {
+      allow get: if isValidId(logId);
+      allow list: if hasValidRequestContext();
+      allow create: if isValidId(logId)
+        && isValidSyncLog(incoming());
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }
