@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+scripts/.env
+scripts/service-account*.json
+scripts/*service-account*.json

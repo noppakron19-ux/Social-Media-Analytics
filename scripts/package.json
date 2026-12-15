@@ -1,0 +1,19 @@
+{
+  "name": "social-media-analytics-facebook-sync",
+  "private": true,
+  "version": "1.0.0",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "sync:facebook": "node sync-facebook.js"
+  },
+  "dependencies": {
+    "dotenv": "^17.2.3",
+    "firebase-admin": "13.5.0"
+  },
+  "overrides": {
+    "@firebase/database-types": "1.0.22"
+  }
+}
