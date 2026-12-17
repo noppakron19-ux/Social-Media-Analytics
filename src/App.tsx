@@ -124,9 +124,7 @@ export default function App() {
     null
   );
   const [isPostsLoading, setIsPostsLoading] = useState(firebaseConfigured);
-  const [postsError, setPostsError] = useState<string | null>(
-    firebaseConfigured ? null : 'ยังไม่ได้ตั้งค่า Firebase configuration'
-  );
+  const [postsError, setPostsError] = useState<string | null>(null);
   const [isUsingLiveFirestore, setIsUsingLiveFirestore] = useState(false);
   const isMountedRef = useRef(false);
   const postsRequestIdRef = useRef(0);
@@ -176,12 +174,12 @@ export default function App() {
     } catch (error) {
       if (isMountedRef.current && requestId === postsRequestIdRef.current) {
         firestorePostsRef.current = null;
-        setPosts(INITIAL_POSTS);
+        setPosts([]);
         setIsUsingLiveFirestore(false);
         setPostsError(
           error instanceof Error ? error.message : 'เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ'
         );
-        console.warn('Firestore Posts load failed; using Mock Data.', error);
+        console.warn('Firestore Posts load failed.', error);
       }
       return { hasData: false };
     } finally {
@@ -277,7 +275,7 @@ export default function App() {
     if (!firebaseConfigured) {
       setIsUsingLiveFirestore(false);
       setIsPostsLoading(false);
-      setPostsError('ยังไม่ได้ตั้งค่า Firebase configuration');
+      setPostsError(null);
       firestorePostsRef.current = null;
       postAnalysesRef.current = new Map();
       setLiveDailyStats(null);
@@ -558,6 +556,10 @@ export default function App() {
               isPostsLoading={isPostsLoading}
               postsError={postsError}
               isUsingLiveFirestore={isUsingLiveFirestore}
+              isMockPreview={!firebaseConfigured}
+              onRetryPosts={() => {
+                void loadPostsFromFirestore(false);
+              }}
               initialPostTypeFilter={postsInitialTypeFilter}
               onUpdatePostAnalysis={handleUpdatePostAnalysis}
               onAnalyzePendingPosts={handleAnalyzePendingPosts}

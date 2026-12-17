@@ -43,6 +43,8 @@ interface PostsViewProps {
   isPostsLoading: boolean;
   postsError: string | null;
   isUsingLiveFirestore: boolean;
+  isMockPreview: boolean;
+  onRetryPosts: () => void;
   initialPostTypeFilter?: PostType | 'all';
   onUpdatePostAnalysis: (
     postId: string,
@@ -108,6 +110,8 @@ export default function PostsView({
   isPostsLoading,
   postsError,
   isUsingLiveFirestore,
+  isMockPreview,
+  onRetryPosts,
   initialPostTypeFilter = 'all',
   onUpdatePostAnalysis,
   onAnalyzePendingPosts,
@@ -267,11 +271,23 @@ export default function PostsView({
           role="alert"
           className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
         >
-          <p className="font-semibold">
-            ไม่สามารถโหลด Posts จริงจาก Firestore ได้ ขณะนี้กำลังแสดง Mock Data
-            ({uniquePosts.length} รายการ)
-          </p>
-          <p className="mt-1 break-words text-xs text-amber-800">{postsError}</p>
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+            <div>
+              <p className="font-semibold">
+                ไม่สามารถโหลด Posts จาก Firestore ได้ จึงยังไม่แสดงข้อมูลโพสต์
+              </p>
+              <p className="mt-1 break-words text-xs text-amber-800">{postsError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={onRetryPosts}
+              disabled={isPostsLoading}
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              ลองโหลด Posts อีกครั้ง
+            </button>
+          </div>
         </div>
       )}
       {!isPostsLoading && !postsError && isUsingLiveFirestore && (
@@ -280,6 +296,17 @@ export default function PostsView({
           className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
         >
           โหลด Posts จาก Firestore แล้ว {posts.length} รายการ (จำกัดไม่เกิน 50 รายการ)
+        </div>
+      )}
+      {!isPostsLoading && !postsError && isMockPreview && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <p className="font-semibold">Mock Preview · ข้อมูลตัวอย่าง ไม่ใช่ข้อมูลจาก Firestore</p>
+          <p className="mt-1 text-xs text-amber-800">
+            แสดง {uniquePosts.length} โพสต์ตัวอย่าง เพื่อดูหน้าตาและเครื่องมือของหน้า Posts
+          </p>
         </div>
       )}
 
@@ -449,6 +476,13 @@ export default function PostsView({
           <div className="tabular-nums">
             {isPostsLoading ? (
               'กำลังโหลดข้อมูล Posts...'
+            ) : postsError ? (
+              'ยังไม่สามารถระบุจำนวน Posts ใน Firestore ได้'
+            ) : isMockPreview ? (
+              <>
+                Mock Preview: แสดง <strong className="text-slate-900">{filteredPosts.length}</strong>{' '}
+                จาก {uniquePosts.length} โพสต์ตัวอย่าง (Limit {PAGE_SIZE} รายการ/หน้า)
+              </>
             ) : (
               <>
                 แสดงผล <strong className="text-slate-900">{filteredPosts.length}</strong>{' '}
@@ -489,13 +523,24 @@ export default function PostsView({
             <RefreshCw className="h-6 w-6 animate-spin text-blue-600" />
             <p className="text-sm font-medium text-slate-700">กำลังโหลดรายการโพสต์...</p>
           </div>
+        ) : postsError ? (
+          <div className="py-16 px-6 text-center space-y-2">
+            <p className="text-base font-medium text-slate-800">
+              ยังแสดงรายการไม่ได้จนกว่าจะโหลดข้อมูล Firestore สำเร็จ
+            </p>
+            <p className="text-sm text-slate-500">ใช้ปุ่มลองโหลดอีกครั้งด้านบนเพื่อส่งคำขอ Posts ใหม่</p>
+          </div>
         ) : paginatedPosts.length === 0 ? (
           <div className="py-16 px-6 text-center space-y-2">
             <p className="text-base font-medium text-slate-800">
-              ไม่พบโพสต์ที่ตรงกับเงื่อนไขการค้นหา
+              {isUsingLiveFirestore && posts.length === 0
+                ? 'Firestore ยังไม่มี Posts ให้แสดง'
+                : 'ไม่พบโพสต์ที่ตรงกับเงื่อนไขการค้นหา'}
             </p>
             <p className="text-sm text-slate-500">
-              ลองเปลี่ยนคำค้นหา เลือกเพจอื่น หรือล้างตัวกรองประเภทโพสต์
+              {isUsingLiveFirestore && posts.length === 0
+                ? 'โหลดข้อมูลสำเร็จแล้ว แต่ไม่พบเอกสารใน Collection posts'
+                : 'ลองเปลี่ยนคำค้นหา เลือกเพจอื่น หรือล้างตัวกรองประเภทโพสต์'}
             </p>
           </div>
         ) : (
@@ -601,14 +646,16 @@ export default function PostsView({
           <div className="tabular-nums">
             {isPostsLoading
               ? 'กำลังโหลดรายการโพสต์...'
-              : `หน้า ${safePage} จาก ${totalPages} (${filteredPosts.length} รายการ · Cursor Pagination / Limit ${PAGE_SIZE}${
+              : postsError
+                ? 'จำนวนหน้าไม่พร้อมใช้งาน เนื่องจากโหลด Firestore ไม่สำเร็จ'
+                : `${isMockPreview ? 'Mock Preview · ' : ''}หน้า ${safePage} จาก ${totalPages} (${filteredPosts.length} รายการ · Cursor Pagination / Limit ${PAGE_SIZE}${
                   currentCursorId ? ` · Cursor: ${currentCursorId.slice(-8)}` : ''
                 })`}
           </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={isPostsLoading || safePage <= 1}
+              disabled={isPostsLoading || Boolean(postsError) || safePage <= 1}
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -620,6 +667,7 @@ export default function PostsView({
                 key={pageNum}
                 type="button"
                 onClick={() => setCurrentPage(pageNum)}
+                disabled={isPostsLoading || Boolean(postsError)}
                 className={`h-8 min-w-8 px-2 rounded-md text-xs font-medium tabular-nums transition-colors ${
                   pageNum === safePage
                     ? 'bg-blue-600 text-white'
@@ -631,7 +679,7 @@ export default function PostsView({
             ))}
             <button
               type="button"
-              disabled={isPostsLoading || safePage >= totalPages}
+              disabled={isPostsLoading || Boolean(postsError) || safePage >= totalPages}
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
             >
