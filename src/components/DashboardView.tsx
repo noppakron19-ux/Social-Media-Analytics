@@ -24,7 +24,6 @@ import {
   Category,
   DailyStat,
   DashboardFilterState,
-  FacebookPage,
   MonthlyStat,
   Post,
   PostType,
@@ -50,7 +49,6 @@ interface DashboardViewProps {
   posts: Post[];
   dailyStats: DailyStat[];
   monthlyStats: MonthlyStat[];
-  pages: FacebookPage[];
   categories: Category[];
   filters: DashboardFilterState;
   onChangeFilters: (next: DashboardFilterState) => void;
@@ -69,7 +67,6 @@ export default function DashboardView({
   posts,
   dailyStats,
   monthlyStats,
-  pages,
   categories,
   filters,
   onChangeFilters,
@@ -425,30 +422,6 @@ export default function DashboardView({
                 }
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
               />
-            </div>
-
-            <div>
-              <label
-                htmlFor="dash-page-select"
-                className="block text-xs font-medium text-slate-600 mb-1.5"
-              >
-                Facebook Page
-              </label>
-              <select
-                id="dash-page-select"
-                value={filters.pageId}
-                onChange={(e) =>
-                  onChangeFilters({ ...filters, pageId: e.target.value })
-                }
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
-              >
-                <option value="all">ทุกเพจ ({pages.length} เพจ)</option>
-                {pages.map((page) => (
-                  <option key={page.id} value={page.pageId}>
-                    {page.pageName}
-                  </option>
-                ))}
-              </select>
             </div>
 
             <div>

@@ -46,7 +46,6 @@ export default function ReportsView({
   const [monthlyMonth, setMonthlyMonth] = useState<string>(
     MOCK_TODAY_DATE.slice(0, 7)
   );
-  const [selectedPageId, setSelectedPageId] = useState<string>('all');
   const [savedNotice, setSavedNotice] = useState(false);
 
   const { uniquePosts } = useMemo(() => deduplicatePostsByPostId(posts), [posts]);
@@ -85,13 +84,10 @@ export default function ReportsView({
       .filter((post) => {
         const d = post.createdTime.slice(0, 10);
         if (d < dateWindow.startDate || d > dateWindow.endDate) return false;
-        if (selectedPageId !== 'all' && post.pageId !== selectedPageId) {
-          return false;
-        }
         return true;
       })
       .sort((a, b) => b.createdTime.localeCompare(a.createdTime));
-  }, [uniquePosts, dateWindow, selectedPageId]);
+  }, [uniquePosts, dateWindow]);
 
   // Previous month calculation for Monthly comparison
   const prevMonthStats = useMemo(() => {
@@ -104,7 +100,6 @@ export default function ReportsView({
     )}`;
     const prevCount = uniquePosts.filter((p) => {
       if (!p.createdTime.startsWith(prevYm)) return false;
-      if (selectedPageId !== 'all' && p.pageId !== selectedPageId) return false;
       return true;
     }).length;
 
@@ -113,7 +108,7 @@ export default function ReportsView({
       prevCount > 0 ? Number(((diff / prevCount) * 100).toFixed(1)) : null;
 
     return { prevYm, prevCount, diff, pctChange };
-  }, [reportType, monthlyMonth, uniquePosts, selectedPageId, scopedPosts.length]);
+  }, [reportType, monthlyMonth, uniquePosts, scopedPosts.length]);
 
   const analytics = useMemo(() => {
     const spanDays = getDaySpanInclusive(dateWindow.startDate, dateWindow.endDate);
@@ -195,10 +190,7 @@ export default function ReportsView({
       ? 'รายงานสรุปรายสัปดาห์ (Weekly Report)'
       : 'รายงานสรุปรายเดือน (Monthly Report)';
 
-  const pageLabel =
-    selectedPageId === 'all'
-      ? `ทุก Facebook Page (${pages.length} เพจ)`
-      : pageNameMap.get(selectedPageId) ?? selectedPageId;
+  const pageLabel = 'ทุกเพจ';
 
   const periodLabel =
     reportType === 'daily'
@@ -245,7 +237,7 @@ export default function ReportsView({
       reportType,
       startDate: dateWindow.startDate,
       endDate: dateWindow.endDate,
-      pageFilterId: selectedPageId,
+      pageFilterId: 'all',
       totalPosts: scopedPosts.length,
       averagePostsPerDay: analytics.avgPerDay,
       topCategory: analytics.topCategory,
@@ -397,27 +389,6 @@ export default function ReportsView({
             </div>
           )}
 
-          <div>
-            <label
-              htmlFor="rep-page-select"
-              className="block text-xs font-medium text-slate-600 mb-1.5"
-            >
-              ขอบเขต Facebook Page
-            </label>
-            <select
-              id="rep-page-select"
-              value={selectedPageId}
-              onChange={(e) => setSelectedPageId(e.target.value)}
-              className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:border-blue-600"
-            >
-              <option value="all">ทุกเพจ ({pages.length} เพจ)</option>
-              {pages.map((p) => (
-                <option key={p.id} value={p.pageId}>
-                  {p.pageName}
-                </option>
-              ))}
-            </select>
-          </div>
         </div>
       </section>
 

@@ -117,7 +117,6 @@ export default function PostsView({
   onAnalyzePendingPosts,
 }: PostsViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedPageId, setSelectedPageId] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<CategoryName | 'all'>(
     'all'
   );
@@ -155,9 +154,6 @@ export default function PostsView({
         return false;
       }
       if (endDate && postDate > endDate) {
-        return false;
-      }
-      if (selectedPageId !== 'all' && post.pageId !== selectedPageId) {
         return false;
       }
       if (selectedCategory !== 'all' && post.category !== selectedCategory) {
@@ -201,7 +197,6 @@ export default function PostsView({
   }, [
     uniquePosts,
     searchQuery,
-    selectedPageId,
     selectedCategory,
     selectedPostType,
     startDate,
@@ -314,7 +309,7 @@ export default function PostsView({
       <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-2xs space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-3">
           {/* Search input */}
-          <div className="xl:col-span-4 relative">
+          <div className="xl:col-span-5 relative">
             <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -328,27 +323,8 @@ export default function PostsView({
             />
           </div>
 
-          {/* Page Filter */}
-          <div className="xl:col-span-3">
-            <select
-              value={selectedPageId}
-              onChange={(e) =>
-                handleFilterChange(() => setSelectedPageId(e.target.value))
-              }
-              aria-label="กรองตาม Facebook Page"
-              className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
-            >
-              <option value="all">ทุก Facebook Page</option>
-              {pages.map((p) => (
-                <option key={p.id} value={p.pageId}>
-                  {p.pageName}
-                </option>
-              ))}
-            </select>
-          </div>
-
           {/* Category Filter */}
-          <div className="xl:col-span-2">
+          <div className="xl:col-span-3">
             <select
               value={selectedCategory}
               onChange={(e) =>
@@ -369,7 +345,7 @@ export default function PostsView({
           </div>
 
           {/* Post Type Filter */}
-          <div className="xl:col-span-2">
+          <div className="xl:col-span-3">
             <select
               value={selectedPostType}
               onChange={(e) =>
@@ -492,7 +468,6 @@ export default function PostsView({
             )}
           </div>
           {(searchQuery ||
-            selectedPageId !== 'all' ||
             selectedCategory !== 'all' ||
             selectedPostType !== 'all' ||
             startDate ||
@@ -501,7 +476,6 @@ export default function PostsView({
               type="button"
               onClick={() => {
                 setSearchQuery('');
-                setSelectedPageId('all');
                 setSelectedCategory('all');
                 setSelectedPostType('all');
                 setStartDate('');

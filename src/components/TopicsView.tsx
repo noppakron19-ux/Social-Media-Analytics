@@ -37,16 +37,12 @@ export default function TopicsView({
   categories,
   ollamaModel,
 }: TopicsViewProps) {
-  const [selectedPageId, setSelectedPageId] = useState<string>('all');
   const [sandboxText, setSandboxText] = useState<string>(SAMPLE_PROMPT_TEXT);
   const [showOllamaPayload, setShowOllamaPayload] = useState(false);
 
   const { uniquePosts } = useMemo(() => deduplicatePostsByPostId(posts), [posts]);
 
-  const scopedPosts = useMemo(() => {
-    if (selectedPageId === 'all') return uniquePosts;
-    return uniquePosts.filter((p) => p.pageId === selectedPageId);
-  }, [uniquePosts, selectedPageId]);
+  const scopedPosts = uniquePosts;
 
   // Live local AI test output
   const sandboxResult = useMemo(
@@ -143,12 +139,9 @@ export default function TopicsView({
   // Thai narrative summary derived directly from data
   const narrativeThaiSummary = useMemo(() => {
     if (scopedPosts.length === 0) {
-      return 'ยังไม่มีข้อมูลโพสต์สำหรับเพจที่เลือก จึงไม่สามารถสรุปแนวโน้มหัวข้อได้';
+      return 'ยังไม่มีข้อมูลโพสต์ จึงไม่สามารถสรุปแนวโน้มหัวข้อได้';
     }
-    const pageLabel =
-      selectedPageId === 'all'
-        ? `ทุกเพจรวม ${pages.length} เพจ`
-        : pages.find((p) => p.pageId === selectedPageId)?.pageName ?? selectedPageId;
+    const pageLabel = pages.length === 1 ? pages[0].pageName : 'ทุกเพจ';
 
     const top3 = categoryStats
       .filter((c) => c.count > 0)
@@ -166,7 +159,7 @@ export default function TopicsView({
     )} โพสต์ของ ${pageLabel} พบว่าหมวดหมู่ที่มีการเผยแพร่มากที่สุด 3 อันดับแรก ได้แก่ ${top3} โดยมียอดการมีส่วนร่วมรวม (Like, Share และ Comment) ทั้งหมด ${formatNumber(
       totalEngagement
     )} ครั้ง เนื้อหาส่วนใหญ่สะท้อนการสื่อสารเชิงรุกด้านบริการประชาชน โครงการพัฒนาพื้นที่ และการแจ้งข้อมูลข่าวสารสำคัญอย่างต่อเนื่อง`;
-  }, [scopedPosts, selectedPageId, pages, categoryStats]);
+  }, [scopedPosts, pages, categoryStats]);
 
   return (
     <div className="space-y-6">
@@ -180,21 +173,6 @@ export default function TopicsView({
             <p className="text-xs text-slate-500 mt-0.5">
               จำแนกหมวดหมู่ 10 กลุ่มหลัก พร้อมคำนวณสัดส่วนและแนวโน้มรายเดือน
             </p>
-          </div>
-          <div className="w-full sm:w-72">
-            <select
-              value={selectedPageId}
-              onChange={(e) => setSelectedPageId(e.target.value)}
-              aria-label="เลือก Facebook Page เพื่อวิเคราะห์หัวข้อ"
-              className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
-            >
-              <option value="all">ทุก Facebook Page ({pages.length} เพจ)</option>
-              {pages.map((p) => (
-                <option key={p.id} value={p.pageId}>
-                  {p.pageName}
-                </option>
-              ))}
-            </select>
           </div>
         </div>
 

@@ -538,7 +538,6 @@ export default function App() {
               posts={posts}
               dailyStats={dailyStats}
               monthlyStats={monthlyStats}
-              pages={pages}
               categories={categories}
               filters={dashboardFilters}
               onChangeFilters={setDashboardFilters}
