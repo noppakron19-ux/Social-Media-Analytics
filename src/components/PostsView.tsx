@@ -40,6 +40,9 @@ interface PostsViewProps {
   posts: Post[];
   pages: FacebookPage[];
   categories: Category[];
+  isPostsLoading: boolean;
+  postsError: string | null;
+  isUsingLiveFirestore: boolean;
   initialPostTypeFilter?: PostType | 'all';
   onUpdatePostAnalysis: (
     postId: string,
@@ -102,6 +105,9 @@ export default function PostsView({
   posts,
   pages,
   categories,
+  isPostsLoading,
+  postsError,
+  isUsingLiveFirestore,
   initialPostTypeFilter = 'all',
   onUpdatePostAnalysis,
   onAnalyzePendingPosts,
@@ -246,6 +252,37 @@ export default function PostsView({
 
   return (
     <div className="space-y-5">
+      {isPostsLoading && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800"
+        >
+          <RefreshCw className="h-4 w-4 animate-spin shrink-0" />
+          กำลังโหลด Posts จาก Firestore (สูงสุด 50 รายการ)...
+        </div>
+      )}
+      {!isPostsLoading && postsError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <p className="font-semibold">
+            ไม่สามารถโหลด Posts จริงจาก Firestore ได้ ขณะนี้กำลังแสดง Mock Data
+            ({uniquePosts.length} รายการ)
+          </p>
+          <p className="mt-1 break-words text-xs text-amber-800">{postsError}</p>
+        </div>
+      )}
+      {!isPostsLoading && !postsError && isUsingLiveFirestore && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+        >
+          โหลด Posts จาก Firestore แล้ว {posts.length} รายการ (จำกัดไม่เกิน 50 รายการ)
+        </div>
+      )}
+
       {/* Search & Filters Bar */}
       <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-2xs space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-3">
@@ -386,7 +423,7 @@ export default function PostsView({
             <button
               type="button"
               onClick={handleRunPendingBatch}
-              disabled={pendingPostsCount === 0}
+              disabled={isPostsLoading || pendingPostsCount === 0}
               className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-blue-200 bg-blue-50 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
             >
               <Sparkles className="h-3.5 w-3.5" />
@@ -410,9 +447,15 @@ export default function PostsView({
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pt-1 border-t border-slate-100">
           <div className="tabular-nums">
-            แสดงผล <strong className="text-slate-900">{filteredPosts.length}</strong>{' '}
-            โพสต์ จากทั้งหมด {uniquePosts.length} โพสต์ (ตรวจ Post ID ซ้ำ: ข้าม{' '}
-            {duplicateCount} · Limit {PAGE_SIZE} รายการ/หน้า)
+            {isPostsLoading ? (
+              'กำลังโหลดข้อมูล Posts...'
+            ) : (
+              <>
+                แสดงผล <strong className="text-slate-900">{filteredPosts.length}</strong>{' '}
+                โพสต์ จากทั้งหมด {uniquePosts.length} โพสต์ (ตรวจ Post ID ซ้ำ: ข้าม{' '}
+                {duplicateCount} · Limit {PAGE_SIZE} รายการ/หน้า)
+              </>
+            )}
           </div>
           {(searchQuery ||
             selectedPageId !== 'all' ||
@@ -441,7 +484,12 @@ export default function PostsView({
 
       {/* Posts Table */}
       <section className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
-        {paginatedPosts.length === 0 ? (
+        {isPostsLoading ? (
+          <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+            <RefreshCw className="h-6 w-6 animate-spin text-blue-600" />
+            <p className="text-sm font-medium text-slate-700">กำลังโหลดรายการโพสต์...</p>
+          </div>
+        ) : paginatedPosts.length === 0 ? (
           <div className="py-16 px-6 text-center space-y-2">
             <p className="text-base font-medium text-slate-800">
               ไม่พบโพสต์ที่ตรงกับเงื่อนไขการค้นหา
@@ -551,13 +599,16 @@ export default function PostsView({
         {/* Pagination Footer */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-3.5 border-t border-slate-200 bg-slate-50/40 text-xs text-slate-600">
           <div className="tabular-nums">
-            หน้า {safePage} จาก {totalPages} ({filteredPosts.length} รายการ · Cursor Pagination / Limit {PAGE_SIZE}
-            {currentCursorId ? ` · Cursor: ${currentCursorId.slice(-8)}` : ''})
+            {isPostsLoading
+              ? 'กำลังโหลดรายการโพสต์...'
+              : `หน้า ${safePage} จาก ${totalPages} (${filteredPosts.length} รายการ · Cursor Pagination / Limit ${PAGE_SIZE}${
+                  currentCursorId ? ` · Cursor: ${currentCursorId.slice(-8)}` : ''
+                })`}
           </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={safePage <= 1}
+              disabled={isPostsLoading || safePage <= 1}
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -580,7 +631,7 @@ export default function PostsView({
             ))}
             <button
               type="button"
-              disabled={safePage >= totalPages}
+              disabled={isPostsLoading || safePage >= totalPages}
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
             >
