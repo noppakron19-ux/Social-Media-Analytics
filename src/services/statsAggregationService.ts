@@ -6,6 +6,8 @@ import {
   PostType,
 } from '../types/analytics';
 import { deduplicatePostsByPostId } from './postAnalyzer';
+import { TRACKED_FACEBOOK_PAGE_ID } from '../types/firestore';
+import { CATEGORY_ID_TO_NAME } from '../config/categoryTaxonomy';
 
 const statsQueryCache = new Map<string, unknown>();
 
@@ -62,11 +64,12 @@ export function buildDailyStatsCollection(posts: Post[]): DailyStat[] {
   const { uniquePosts } = deduplicatePostsByPostId(posts);
   const map = new Map<string, DailyStat>();
 
-  for (const post of uniquePosts) {
+  for (const post of uniquePosts.filter((item) => item.pageId === TRACKED_FACEBOOK_PAGE_ID)) {
     const date = post.createdTime.slice(0, 10);
     let entry = map.get(date);
     if (!entry) {
       entry = {
+        pageId: TRACKED_FACEBOOK_PAGE_ID,
         date,
         totalPosts: 0,
         postTypeSummary: emptyPostTypeSummary(),
@@ -78,8 +81,10 @@ export function buildDailyStatsCollection(posts: Post[]): DailyStat[] {
     entry.totalPosts += 1;
     entry.postTypeSummary[post.postType] =
       (entry.postTypeSummary[post.postType] ?? 0) + 1;
-    entry.categorySummary[post.category] =
-      (entry.categorySummary[post.category] ?? 0) + 1;
+    const category = CATEGORY_ID_TO_NAME.get(post.categoryId);
+    if (category) {
+      entry.categorySummary[category] = (entry.categorySummary[category] ?? 0) + 1;
+    }
   }
 
   return Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
@@ -93,11 +98,12 @@ export function buildMonthlyStatsCollection(posts: Post[]): MonthlyStat[] {
   const { uniquePosts } = deduplicatePostsByPostId(posts);
   const map = new Map<string, MonthlyStat>();
 
-  for (const post of uniquePosts) {
+  for (const post of uniquePosts.filter((item) => item.pageId === TRACKED_FACEBOOK_PAGE_ID)) {
     const month = post.createdTime.slice(0, 7);
     let entry = map.get(month);
     if (!entry) {
       entry = {
+        pageId: TRACKED_FACEBOOK_PAGE_ID,
         month,
         totalPosts: 0,
         postTypeSummary: emptyPostTypeSummary(),
@@ -109,8 +115,10 @@ export function buildMonthlyStatsCollection(posts: Post[]): MonthlyStat[] {
     entry.totalPosts += 1;
     entry.postTypeSummary[post.postType] =
       (entry.postTypeSummary[post.postType] ?? 0) + 1;
-    entry.categorySummary[post.category] =
-      (entry.categorySummary[post.category] ?? 0) + 1;
+    const category = CATEGORY_ID_TO_NAME.get(post.categoryId);
+    if (category) {
+      entry.categorySummary[category] = (entry.categorySummary[category] ?? 0) + 1;
+    }
   }
 
   return Array.from(map.values()).sort((a, b) => a.month.localeCompare(b.month));

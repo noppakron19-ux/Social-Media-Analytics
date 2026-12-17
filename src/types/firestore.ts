@@ -14,6 +14,8 @@ export const FIRESTORE_COLLECTIONS = {
   SYNC_LOGS: 'sync_logs',
 } as const;
 
+export const TRACKED_FACEBOOK_PAGE_ID = '472557406152242';
+
 export interface FirestoreFacebookPageDoc {
   pageId: string;
   pageName: string;
@@ -31,10 +33,10 @@ export interface FirestorePostDoc {
   postType: PostType;
   permalinkUrl: string;
   mediaUrl: string | null; // URL only (no blobs / no Firebase Storage)
-  categoryId: string;
-  likeCount: number;
-  commentCount: number;
-  shareCount: number;
+  categoryId: string | null;
+  likeCount: number | null;
+  commentCount: number | null;
+  shareCount: number | null;
   analyzed: boolean;
   analysisStatus: AIAnalysisStatus;
   updatedAt: string;
@@ -55,6 +57,7 @@ export interface FirestorePostAnalysisDoc {
 }
 
 export interface FirestoreDailyStatsDoc {
+  pageId: string;
   date: string; // YYYY-MM-DD (Document ID)
   totalPosts: number;
   postTypeSummary: Record<PostType, number>;
@@ -62,6 +65,7 @@ export interface FirestoreDailyStatsDoc {
 }
 
 export interface FirestoreMonthlyStatsDoc {
+  pageId: string;
   month: string; // YYYY-MM (Document ID)
   totalPosts: number;
   postTypeSummary: Record<PostType, number>;
@@ -99,7 +103,7 @@ export interface CursorPageResponse<T> {
 export interface FirebaseUsageStatus {
   isConnected: boolean;
   isAuthConfigured: boolean;
-  dataSourceMode: 'mock_data' | 'firebase_firestore';
+  dataSourceMode: 'unavailable' | 'firebase_firestore';
   planTarget: 'Spark Plan (Free)';
   projectId: string | null;
   lastCheckedAt: string;
@@ -119,6 +123,18 @@ export interface CompositeIndexSpec {
 }
 
 export const REQUIRED_COMPOSITE_INDEXES: CompositeIndexSpec[] = [
+  {
+    collection: FIRESTORE_COLLECTIONS.DAILY_STATS,
+    fields: ['pageId ASC', 'date ASC'],
+    queryScope: 'COLLECTION',
+    reason: 'Dashboard daily summary ของ Facebook Page ที่ติดตาม',
+  },
+  {
+    collection: FIRESTORE_COLLECTIONS.MONTHLY_STATS,
+    fields: ['pageId ASC', 'month ASC'],
+    queryScope: 'COLLECTION',
+    reason: 'Dashboard monthly summary ของ Facebook Page ที่ติดตาม',
+  },
   {
     collection: FIRESTORE_COLLECTIONS.POSTS,
     fields: ['pageId ASC', 'createdTime DESC', '__name__ DESC'],

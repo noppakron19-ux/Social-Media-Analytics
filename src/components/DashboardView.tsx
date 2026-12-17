@@ -29,7 +29,6 @@ import {
   PostType,
   TimeGranularity,
 } from '../types/analytics';
-import { MOCK_TODAY_DATE } from '../data/mockData';
 import {
   filterPosts,
   formatNumber,
@@ -54,6 +53,11 @@ interface DashboardViewProps {
   onChangeFilters: (next: DashboardFilterState) => void;
   onResetFilters: () => void;
   onOpenPostsWithFilter: (postType?: PostType | 'all') => void;
+  isStatsLoading: boolean;
+  statsError: string | null;
+  onRetryStats: () => void;
+  statsStartDate: string;
+  statsEndDate: string;
 }
 
 const GRANULARITY_OPTIONS: Array<{ value: TimeGranularity; label: string }> = [
@@ -62,6 +66,13 @@ const GRANULARITY_OPTIONS: Array<{ value: TimeGranularity; label: string }> = [
   { value: 'monthly', label: 'รายเดือน' },
   { value: 'yearly', label: 'รายปี' },
 ];
+
+function todayDate(): string {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 10);
+}
 
 export default function DashboardView({
   posts,
@@ -72,6 +83,11 @@ export default function DashboardView({
   onChangeFilters,
   onResetFilters,
   onOpenPostsWithFilter,
+  isStatsLoading,
+  statsError,
+  onRetryStats,
+  statsStartDate,
+  statsEndDate,
 }: DashboardViewProps) {
   const isAllPages = filters.pageId === 'all';
   const scopedDailyStats = useMemo(
@@ -87,7 +103,8 @@ export default function DashboardView({
 
   // Summary card metrics: reads from daily_stats when pageId === 'all' (Spark Plan Read Optimization)
   const kpiMetrics = useMemo(() => {
-    const todayObj = new Date(`${MOCK_TODAY_DATE}T00:00:00`);
+    const today = todayDate();
+    const todayObj = new Date(`${today}T00:00:00`);
     const weekStartObj = new Date(todayObj);
     weekStartObj.setDate(todayObj.getDate() - 6);
     const weekStartStr = weekStartObj.toISOString().slice(0, 10);
@@ -98,12 +115,12 @@ export default function DashboardView({
         (sum, d) => sum + sumPostTypeCountFromDailyStat(d, filters.postType),
         0
       );
-      const todayStat = dailyStats.find((d) => d.date === MOCK_TODAY_DATE);
+      const todayStat = dailyStats.find((d) => d.date === today);
       const todayPosts = todayStat
         ? sumPostTypeCountFromDailyStat(todayStat, filters.postType)
         : 0;
       const weekPosts = dailyStats
-        .filter((d) => d.date >= weekStartStr && d.date <= MOCK_TODAY_DATE)
+        .filter((d) => d.date >= weekStartStr && d.date <= today)
         .reduce(
           (sum, d) => sum + sumPostTypeCountFromDailyStat(d, filters.postType),
           0
@@ -118,30 +135,7 @@ export default function DashboardView({
       };
     }
 
-    const scopePosts = posts.filter((p) => {
-      if (p.pageId !== filters.pageId) return false;
-      if (filters.postType !== 'all' && p.postType !== filters.postType) return false;
-      return true;
-    });
-
-    const todayPosts = scopePosts.filter(
-      (p) => p.createdTime.slice(0, 10) === MOCK_TODAY_DATE
-    ).length;
-
-    const weekPosts = scopePosts.filter((p) => {
-      const d = p.createdTime.slice(0, 10);
-      return d >= weekStartStr && d <= MOCK_TODAY_DATE;
-    }).length;
-
-    const avgPerDay = filteredPosts.length / spanDays;
-
-    return {
-      totalPosts: filteredPosts.length,
-      todayPosts,
-      weekPosts,
-      avgPerDay: Number(avgPerDay.toFixed(2)),
-      spanDays,
-    };
+    return { totalPosts: 0, todayPosts: 0, weekPosts: 0, avgPerDay: 0, spanDays };
   }, [
     isAllPages,
     scopedDailyStats,
@@ -192,8 +186,9 @@ export default function DashboardView({
   const periodBarData = useMemo(() => {
     const bucket = new Map<string, { label: string; sortKey: string; count: number }>();
 
-    for (const post of filteredPosts) {
-      const dateStr = post.createdTime.slice(0, 10);
+    for (const stat of scopedDailyStats) {
+      const dateStr = stat.date;
+      const count = sumPostTypeCountFromDailyStat(stat, filters.postType);
       const d = new Date(`${dateStr}T00:00:00`);
 
       let sortKey = dateStr;
@@ -237,9 +232,9 @@ export default function DashboardView({
 
       const existing = bucket.get(sortKey);
       if (existing) {
-        existing.count += 1;
+        existing.count += count;
       } else {
-        bucket.set(sortKey, { sortKey, label, count: 1 });
+        bucket.set(sortKey, { sortKey, label, count });
       }
     }
 
@@ -251,7 +246,7 @@ export default function DashboardView({
     return filters.granularity === 'daily' && sorted.length > 18
       ? sorted.slice(-18)
       : sorted;
-  }, [filteredPosts, filters.granularity]);
+  }, [scopedDailyStats, filters.granularity, filters.postType]);
 
   // Monthly Trend Line Chart: uses monthly_stats summary docs when viewing all pages
   const monthlyTrendData = useMemo(() => {
@@ -288,24 +283,7 @@ export default function DashboardView({
       });
     }
 
-    const bucket = new Map<string, { sortKey: string; month: string; posts: number }>();
-    for (const post of filteredPosts) {
-      const ym = post.createdTime.slice(0, 7);
-      const d = new Date(`${ym}-01T00:00:00`);
-      const label = `${thaiMonths[d.getMonth()]} ${(d.getFullYear() + 543)
-        .toString()
-        .slice(-2)}`;
-      const existing = bucket.get(ym);
-      if (existing) {
-        existing.posts += 1;
-      } else {
-        bucket.set(ym, { sortKey: ym, month: label, posts: 1 });
-      }
-    }
-
-    return Array.from(bucket.values()).sort((a, b) =>
-      a.sortKey.localeCompare(b.sortKey)
-    );
+    return [];
   }, [isAllPages, scopedMonthlyStats, filteredPosts, filters.postType]);
 
   // Pie Chart: Category share (uses daily_stats categorySummary when viewing all pages & all types)
@@ -325,23 +303,7 @@ export default function DashboardView({
         .sort((a, b) => b.value - a.value);
     }
 
-    const counts = new Map<string, number>();
-
-    for (const post of filteredPosts) {
-      counts.set(post.category, (counts.get(post.category) ?? 0) + 1);
-    }
-
-    return Array.from(counts.entries())
-      .map(([name, value]) => ({
-        name,
-        value,
-        color: colorMap.get(name as Category['categoryName']) ?? '#64748B',
-        percent:
-          filteredPosts.length > 0
-            ? Number(((value / filteredPosts.length) * 100).toFixed(1))
-            : 0,
-      }))
-      .sort((a, b) => b.value - a.value);
+    return [];
   }, [isAllPages, filters.postType, scopedDailyStats, filteredPosts, categories]);
 
   // Peak Posting Time Slots (3-hour intervals)
@@ -355,30 +317,35 @@ export default function DashboardView({
       { key: '21-06', label: '21:00-05:59', start: 21, end: 29, count: 0 },
     ];
 
-    for (const post of filteredPosts) {
-      const hour = new Date(post.createdTime).getHours();
-      if (hour >= 6 && hour <= 8) slots[0].count += 1;
-      else if (hour >= 9 && hour <= 11) slots[1].count += 1;
-      else if (hour >= 12 && hour <= 14) slots[2].count += 1;
-      else if (hour >= 15 && hour <= 17) slots[3].count += 1;
-      else if (hour >= 18 && hour <= 20) slots[4].count += 1;
-      else slots[5].count += 1;
-    }
-
-    const maxSlot = slots.reduce(
-      (best, cur) => (cur.count > best.count ? cur : best),
-      slots[0]
-    );
-
-    return {
-      slots,
-      peakLabel: maxSlot.count > 0 ? maxSlot.label : '-',
-      peakCount: maxSlot.count,
-    };
+    return { slots: [] as typeof slots, peakLabel: '-', peakCount: 0 };
   }, [filteredPosts]);
+
+  if (isStatsLoading) {
+    return <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-6 text-center text-sm text-blue-800">กำลังโหลด Daily/Monthly Stats จาก Firestore...</div>;
+  }
+  if (statsError) {
+    return <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-6 text-center text-sm text-amber-900"><p>โหลดสถิติจาก Firestore ไม่สำเร็จ: {statsError}</p><button type="button" onClick={onRetryStats} className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-medium hover:bg-amber-100">ลองโหลดสถิติอีกครั้ง</button></div>;
+  }
+  if (dailyStats.length === 0 || monthlyStats.length === 0) {
+    return <div role="status" className="rounded-xl border border-slate-200 bg-white px-5 py-10 text-center text-sm text-slate-600">ยังไม่มี Daily และ Monthly Stats ที่ยืนยัน Page ID ของเพจนี้ จึงยังไม่แสดง Dashboard</div>;
+  }
 
   return (
     <div className="space-y-6">
+      {isStatsLoading ? (
+        <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
+          กำลังโหลด Daily/Monthly Stats จาก Firestore...
+        </div>
+      ) : statsError ? (
+        <div role="alert" className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+          <span>โหลดสถิติจาก Firestore ไม่สำเร็จ: {statsError}</span>
+          <button type="button" onClick={onRetryStats} className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-medium hover:bg-amber-100">ลองโหลดสถิติอีกครั้ง</button>
+        </div>
+      ) : dailyStats.length === 0 && monthlyStats.length === 0 ? (
+        <div role="status" className="rounded-xl border border-slate-200 bg-white px-4 py-6 text-center text-sm text-slate-600">
+          ยังไม่มี Daily/Monthly Stats ใน Firestore สำหรับสร้าง Dashboard
+        </div>
+      ) : null}
       {/* Filter Toolbar */}
       <section
         aria-label="ตัวกรองข้อมูล Dashboard"
@@ -397,7 +364,8 @@ export default function DashboardView({
                 id="dash-start-date"
                 type="date"
                 value={filters.startDate}
-                max={filters.endDate}
+                min={statsStartDate}
+                max={statsEndDate}
                 onChange={(e) =>
                   onChangeFilters({ ...filters, startDate: e.target.value })
                 }
@@ -416,7 +384,8 @@ export default function DashboardView({
                 id="dash-end-date"
                 type="date"
                 value={filters.endDate}
-                min={filters.startDate}
+                min={filters.startDate < statsStartDate ? statsStartDate : filters.startDate}
+                max={statsEndDate}
                 onChange={(e) =>
                   onChangeFilters({ ...filters, endDate: e.target.value })
                 }
@@ -529,7 +498,7 @@ export default function DashboardView({
               {formatNumber(kpiMetrics.todayPosts)}
             </span>
             <span className="text-xs text-emerald-700 font-medium">
-              วันที่ {formatThaiDate(MOCK_TODAY_DATE)}
+              วันที่ {formatThaiDate(todayDate())}
             </span>
           </div>
           <p className="mt-2 text-xs text-slate-500">
@@ -591,7 +560,7 @@ export default function DashboardView({
         <div className="mt-4 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
           {/* Post Type Horizontal Comparison Chart */}
           <div className="lg:col-span-7 h-64">
-            {filteredPosts.length === 0 ? (
+            {postTypeStats.every((item) => item.count === 0) ? (
               <div className="h-full flex items-center justify-center text-sm text-slate-500">
                 ไม่พบข้อมูลโพสต์ตามตัวกรองที่เลือก
               </div>
@@ -837,7 +806,7 @@ export default function DashboardView({
               สัดส่วนประเภทเนื้อหาและหมวดหมู่
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              จำแนกเนื้อหาโพสต์ออกเป็น 10 หมวดหมู่หลักเพื่อวิเคราะห์จุดเน้นการสื่อสาร
+              แสดงสัดส่วนหมวดหมู่จาก daily_stats ที่มีอยู่จริงใน Firestore
             </p>
           </div>
 
@@ -919,13 +888,17 @@ export default function DashboardView({
             <div className="text-right shrink-0">
               <span className="text-xs text-slate-500">ช่วงเวลาสูงสุด: </span>
               <span className="text-xs font-semibold text-blue-700 tabular-nums">
-                {peakTimeStats.peakLabel} น. ({peakTimeStats.peakCount} โพสต์)
+                ไม่มีข้อมูลเวลาจาก daily_stats
               </span>
             </div>
           </div>
 
           <div className="mt-4 h-64">
-            <ResponsiveContainer width="100%" height="100%">
+            {peakTimeStats.slots.length === 0 ? (
+              <div className="h-64 flex items-center justify-center text-sm text-slate-500">
+                ยังไม่มีข้อมูลสรุปตามช่วงเวลาใน Firestore
+              </div>
+            ) : <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={peakTimeStats.slots}
                 margin={{ top: 8, right: 12, left: -12, bottom: 4 }}
@@ -964,7 +937,7 @@ export default function DashboardView({
                   ))}
                 </Bar>
               </BarChart>
-            </ResponsiveContainer>
+            </ResponsiveContainer>}
           </div>
         </div>
       </section>

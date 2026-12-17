@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -12,7 +12,6 @@ import {
   Server,
   ShieldCheck,
   Trash2,
-  UploadCloud,
 } from 'lucide-react';
 import { SystemSettings } from '../types/analytics';
 import {
@@ -23,7 +22,6 @@ import {
   getEnvStatusChecklist,
   getFirebaseConfigSource,
   getPublicFirebaseConfig,
-  hasFirebaseConfig,
 } from '../services/firebase';
 import {
   checkFirebaseUsageStatus,
@@ -36,14 +34,9 @@ import { formatNumber, formatThaiDate } from '../services/postAnalyzer';
 interface SettingsViewProps {
   settings: SystemSettings;
   onSaveSettings: (next: SystemSettings) => void;
-  mockPostsCount: number;
-  mockLastSyncAt: string | null;
+  displayedPostsCount: number;
+  lastSyncAt: string | null;
   isUsingLiveFirestore: boolean;
-  onSeedFirestore: () => Promise<{
-    postsResult: { inserted: number; updated: number; skipped: number };
-    analysesWritten: number;
-  }>;
-  onRefreshFirestore: () => Promise<{ hasData: boolean }>;
 }
 
 const FIRESTORE_COLLECTION_SPEC = `// Firebase Cloud Firestore Collections (Spark Plan / Enterprise Free Tier)
@@ -63,10 +56,10 @@ const FIRESTORE_COLLECTION_SPEC = `// Firebase Cloud Firestore Collections (Spar
    - postId, categoryId, aiSummary, keywords, analyzedAt
 
 5. daily_stats/{YYYY-MM-DD}  // สรุปรายวันลด Reads หน้า Dashboard
-   - date, totalPosts, postTypeSummary, categorySummary
+   - pageId, date, totalPosts, postTypeSummary, categorySummary
 
 6. monthly_stats/{YYYY-MM}  // สรุปรายเดือนลด Reads กราฟแนวโน้ม
-   - month, totalPosts, postTypeSummary, categorySummary
+   - pageId, month, totalPosts, postTypeSummary, categorySummary
 
 7. sync_logs/{logId}
    - pageId, syncStatus, newPosts, updatedPosts, errorMessage, syncedAt`;
@@ -74,19 +67,15 @@ const FIRESTORE_COLLECTION_SPEC = `// Firebase Cloud Firestore Collections (Spar
 export default function SettingsView({
   settings,
   onSaveSettings,
-  mockPostsCount,
-  mockLastSyncAt,
+  displayedPostsCount,
+  lastSyncAt,
   isUsingLiveFirestore,
-  onSeedFirestore,
-  onRefreshFirestore,
 }: SettingsViewProps) {
   const [form, setForm] = useState<SystemSettings>(settings);
   const [saved, setSaved] = useState(false);
   const [usage, setUsage] = useState<FirebaseUsageStatus | null>(null);
   const [checkingUsage, setCheckingUsage] = useState(false);
 
-  const [seeding, setSeeding] = useState(false);
-  const [seedFeedback, setSeedFeedback] = useState<string | null>(null);
   const [cacheEntries, setCacheEntries] = useState(
     () => getFirestoreCacheStats().activeEntries
   );
@@ -94,7 +83,6 @@ export default function SettingsView({
   const envChecklist = getEnvStatusChecklist();
   const configSource = getFirebaseConfigSource();
   const activeFirebaseConfig = getPublicFirebaseConfig();
-  const canSeed = hasFirebaseConfig();
 
   const runUsageCheck = async () => {
     setCheckingUsage(true);
@@ -107,35 +95,11 @@ export default function SettingsView({
     }
   };
 
-  useEffect(() => {
-    void runUsageCheck();
-  }, []);
-
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     onSaveSettings(form);
     setSaved(true);
     setTimeout(() => setSaved(false), 2500);
-  };
-
-  const handleSeedClick = async () => {
-    setSeeding(true);
-    setSeedFeedback(null);
-    try {
-      const res = await onSeedFirestore();
-      await runUsageCheck();
-      setSeedFeedback(
-        `อัปโหลดข้อมูลลง Firestore (${activeFirebaseConfig?.projectId ?? ''}) สำเร็จ: เพิ่มใหม่ ${res.postsResult.inserted} โพสต์, อัปเดต ${res.postsResult.updated} โพสต์, ข้ามซ้ำ ${res.postsResult.skipped} โพสต์ และบันทึกผลวิเคราะห์ ${res.analysesWritten} รายการ`
-      );
-    } catch (err) {
-      setSeedFeedback(
-        `ไม่สามารถบันทึกข้อมูลขึ้น Firestore ได้: ${
-          err instanceof Error ? err.message : String(err)
-        }`
-      );
-    } finally {
-      setSeeding(false);
-    }
   };
 
   return (
@@ -155,17 +119,6 @@ export default function SettingsView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-            {canSeed && (
-              <button
-                type="button"
-                onClick={() => void handleSeedClick()}
-                disabled={seeding}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
-              >
-                <UploadCloud className="h-3.5 w-3.5" />
-                {seeding ? 'กำลังซิงค์ข้อมูล...' : 'นำเข้าข้อมูลชุดเริ่มต้นขึ้น Firestore'}
-              </button>
-            )}
             <button
               type="button"
               onClick={() => {
@@ -181,9 +134,6 @@ export default function SettingsView({
               type="button"
               onClick={() => {
                 void runUsageCheck();
-                if (hasFirebaseConfig()) {
-                  void onRefreshFirestore();
-                }
               }}
               disabled={checkingUsage}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
@@ -215,7 +165,7 @@ export default function SettingsView({
                   })`
                 : activeFirebaseConfig
                   ? `กำลังเชื่อมต่อ Firebase Project: ${activeFirebaseConfig.projectId}`
-                  : 'ยังไม่ได้เชื่อมต่อ Firebase Cloud Firestore — ระบบกำลังแสดงผลด้วย Mock Data'}
+                  : 'ยังไม่ได้เชื่อมต่อ Firebase Cloud Firestore — ไม่มีข้อมูล Posts แสดงอยู่'}
             </div>
             {!usage?.isConnected && (
               <p className="mt-0.5">
@@ -223,19 +173,8 @@ export default function SettingsView({
                   'ยังไม่พบการตั้งค่า Firebase Credentials จึงไม่สามารถดึงจำนวนเอกสารจริงจาก Firestore ได้'}
               </p>
             )}
-            {usage?.isConnected && usage.storedDocumentsCount === 0 && (
-              <p className="mt-0.5">
-                ฐานข้อมูล Firestore ในโปรเจกต์ {usage.projectId} ยังว่างอยู่ (0 เอกสาร) — สามารถกดปุ่ม &quot;นำเข้าข้อมูลชุดเริ่มต้นขึ้น Firestore&quot; ด้านบนเพื่อบันทึกชุดข้อมูลเริ่มต้นได้
-              </p>
-            )}
           </div>
         </div>
-
-        {seedFeedback && (
-          <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-900">
-            {seedFeedback}
-          </div>
-        )}
 
         {/* Usage Metrics Grid (Never fabricates Firestore numbers!) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -258,7 +197,7 @@ export default function SettingsView({
             <span className="mt-1 block text-sm font-semibold text-slate-900">
               {isUsingLiveFirestore
                 ? 'Real Data (Firebase Cloud Firestore)'
-                : 'Mock Data (ข้อมูลตัวอย่างในเครื่อง)'}
+                : 'ยังไม่มีข้อมูลจริงที่โหลดสำเร็จ'}
             </span>
             <span className="mt-1 block text-[11px] text-slate-500">
               Firebase Storage: ปิดใช้งาน (เก็บเฉพาะ URL)
@@ -289,7 +228,7 @@ export default function SettingsView({
                 : 'ไม่สามารถตรวจสอบได้ (Firestore)'}
             </span>
             <span className="mt-1 block text-[11px] text-slate-500 tabular-nums">
-              ข้อมูลที่แสดงบนหน้าจอตอนนี้: {formatNumber(mockPostsCount)} โพสต์
+              หน้าที่โหลดไว้: {formatNumber(displayedPostsCount)} โพสต์ (สูงสุด 50 รายการ)
             </span>
           </div>
 
@@ -303,9 +242,9 @@ export default function SettingsView({
                 : 'ไม่สามารถตรวจสอบได้ (Firestore)'}
             </span>
             <span className="mt-1 block text-[11px] text-slate-500 tabular-nums">
-              {mockLastSyncAt
-                ? `เวลาซิงค์ล่าสุดในชุดข้อมูล: ${formatThaiDate(mockLastSyncAt, true)}`
-                : 'ไม่มีข้อมูลเวลาซิงค์'}
+              {lastSyncAt
+                ? `เวลาซิงค์ล่าสุดจาก Firestore: ${formatThaiDate(lastSyncAt, true)}`
+                : 'ยังไม่มี Sync Log จาก Firestore'}
             </span>
           </div>
         </div>

@@ -62,11 +62,11 @@ export interface Post {
   imageUrl?: string;
   permalinkUrl: string;
   createdTime: string;
-  likeCount: number;
-  shareCount: number;
-  commentCount: number;
+  likeCount: number | null;
+  shareCount: number | null;
+  commentCount: number | null;
   categoryId: string;
-  category: CategoryName;
+  category: string;
   aiSummary: string;
   keywords: string[];
   analyzed: boolean;
@@ -91,6 +91,7 @@ export interface Category {
 }
 
 export interface DailyStat {
+  pageId: string;
   date: string; // YYYY-MM-DD (Firestore document ID)
   totalPosts: number;
   postTypeSummary: Record<PostType, number>;
@@ -98,6 +99,7 @@ export interface DailyStat {
 }
 
 export interface MonthlyStat {
+  pageId: string;
   month: string; // YYYY-MM (Firestore document ID)
   totalPosts: number;
   postTypeSummary: Record<PostType, number>;

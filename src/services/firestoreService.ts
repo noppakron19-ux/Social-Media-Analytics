@@ -36,6 +36,7 @@ import {
   FirestorePostAnalysisDoc,
   FirestorePostDoc,
   FirestoreSyncLogDoc,
+  TRACKED_FACEBOOK_PAGE_ID,
 } from '../types/firestore';
 import {
   getFirestoreDb,
@@ -88,6 +89,7 @@ export function invalidateAnalyticsCaches(): void {
   clearFirestoreMemoryCache('daily_stats:');
   clearFirestoreMemoryCache('monthly_stats:');
   clearFirestoreMemoryCache('pages:');
+  clearFirestoreMemoryCache('categories:');
   clearFirestoreMemoryCache('post_analysis:');
 }
 
@@ -216,29 +218,36 @@ export async function fetchPostsWithCursor(
  * Reads all post_analysis documents (bounded to 200) for post summary hydration.
  */
 export async function fetchPostAnalyses(
+  postIds: string[],
   useCache = true
 ): Promise<Map<string, FirestorePostAnalysisDoc>> {
+  const ids = Array.from(new Set(postIds.filter(Boolean)));
+  if (ids.length === 0) return new Map();
   const db = getFirestoreDb();
   if (!db) {
     throw new Error('Firebase Firestore ยังไม่ได้ตั้งค่า Credentials');
   }
 
-  const cacheKey = 'post_analysis:list';
+  const cacheKey = `post_analysis:${ids.slice().sort().join(',')}`;
   if (useCache) {
     const cached = getFromMemoryCache<Array<[string, FirestorePostAnalysisDoc]>>(cacheKey);
     if (cached) return new Map(cached);
   }
 
   try {
-    const q = query(
-      collection(db, FIRESTORE_COLLECTIONS.POST_ANALYSIS),
-      limit(200)
-    );
-    const snap = await getDocs(q);
-    const entries: Array<[string, FirestorePostAnalysisDoc]> = snap.docs.map((d) => [
-      d.id,
-      d.data() as FirestorePostAnalysisDoc,
-    ]);
+    const entries: Array<[string, FirestorePostAnalysisDoc]> = [];
+    for (let start = 0; start < ids.length; start += 30) {
+      const chunk = ids.slice(start, start + 30);
+      const q = query(
+        collection(db, FIRESTORE_COLLECTIONS.POST_ANALYSIS),
+        where(documentId(), 'in', chunk)
+      );
+      const snap = await getDocs(q);
+      entries.push(...snap.docs.map((d) => [
+        d.id,
+        d.data() as FirestorePostAnalysisDoc,
+      ] as [string, FirestorePostAnalysisDoc]));
+    }
     if (useCache) {
       setMemoryCache(cacheKey, entries);
     }
@@ -266,7 +275,7 @@ export async function fetchDailyStatsRange(
     throw new Error('Firebase Firestore ยังไม่ได้ตั้งค่า Credentials');
   }
 
-  const cacheKey = `daily_stats:${startDate}:${endDate}`;
+  const cacheKey = `daily_stats:${TRACKED_FACEBOOK_PAGE_ID}:${startDate}:${endDate}`;
   if (useCache) {
     const cached = getFromMemoryCache<FirestoreDailyStatsDoc[]>(cacheKey);
     if (cached) return cached;
@@ -275,6 +284,7 @@ export async function fetchDailyStatsRange(
   try {
     const q = query(
       collection(db, FIRESTORE_COLLECTIONS.DAILY_STATS),
+      where('pageId', '==', TRACKED_FACEBOOK_PAGE_ID),
       where('date', '>=', startDate),
       where('date', '<=', endDate),
       orderBy('date', 'asc'),
@@ -312,7 +322,7 @@ export async function fetchMonthlyStatsRange(
     throw new Error('Firebase Firestore ยังไม่ได้ตั้งค่า Credentials');
   }
 
-  const cacheKey = `monthly_stats:${startMonth}:${endMonth}`;
+  const cacheKey = `monthly_stats:${TRACKED_FACEBOOK_PAGE_ID}:${startMonth}:${endMonth}`;
   if (useCache) {
     const cached = getFromMemoryCache<FirestoreMonthlyStatsDoc[]>(cacheKey);
     if (cached) return cached;
@@ -321,6 +331,7 @@ export async function fetchMonthlyStatsRange(
   try {
     const q = query(
       collection(db, FIRESTORE_COLLECTIONS.MONTHLY_STATS),
+      where('pageId', '==', TRACKED_FACEBOOK_PAGE_ID),
       where('month', '>=', startMonth),
       where('month', '<=', endMonth),
       orderBy('month', 'asc'),
@@ -361,7 +372,8 @@ export async function fetchFacebookPages(
   try {
     const q = query(
       collection(db, FIRESTORE_COLLECTIONS.FACEBOOK_PAGES),
-      limit(100)
+      where('pageId', '==', TRACKED_FACEBOOK_PAGE_ID),
+      limit(1)
     );
     const snap = await getDocs(q);
     const items = snap.docs.map((d) => d.data() as FirestoreFacebookPageDoc);
@@ -375,6 +387,31 @@ export async function fetchFacebookPages(
       OperationType.LIST,
       FIRESTORE_COLLECTIONS.FACEBOOK_PAGES
     );
+  }
+}
+
+export async function fetchCategories(
+  useCache = true
+): Promise<FirestoreCategoryDoc[]> {
+  const db = getFirestoreDb();
+  if (!db) {
+    throw new Error('Firebase Firestore ยังไม่ได้ตั้งค่า Credentials');
+  }
+
+  const cacheKey = 'categories:all';
+  if (useCache) {
+    const cached = getFromMemoryCache<FirestoreCategoryDoc[]>(cacheKey);
+    if (cached) return cached;
+  }
+
+  try {
+    const q = query(collection(db, FIRESTORE_COLLECTIONS.CATEGORIES), limit(100));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => d.data() as FirestoreCategoryDoc);
+    if (useCache) setMemoryCache(cacheKey, items);
+    return items;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, FIRESTORE_COLLECTIONS.CATEGORIES);
   }
 }
 
@@ -503,9 +540,9 @@ export async function upsertPostsBatchDeduplicated(
       permalinkUrl: clampString(raw.permalinkUrl, 1024),
       mediaUrl: raw.mediaUrl ? clampString(raw.mediaUrl, 1024) : null,
       categoryId: clampString(raw.categoryId, 32),
-      likeCount: Math.max(0, raw.likeCount),
-      commentCount: Math.max(0, raw.commentCount),
-      shareCount: Math.max(0, raw.shareCount),
+      likeCount: raw.likeCount == null ? null : Math.max(0, raw.likeCount),
+      commentCount: raw.commentCount == null ? null : Math.max(0, raw.commentCount),
+      shareCount: raw.shareCount == null ? null : Math.max(0, raw.shareCount),
     };
     if (dedupedIncoming.has(post.postId)) {
       skipped += 1;
@@ -690,113 +727,6 @@ export async function upsertStatsBatch(
 }
 
 /**
- * Explicit user-triggered upload of the dataset to Firestore (never runs automatically on mount).
- */
-export async function seedAnalyticsDatasetToFirestore(params: {
-  pages: FacebookPage[];
-  categories: Category[];
-  posts: Post[];
-  dailyStats: DailyStat[];
-  monthlyStats: MonthlyStat[];
-  syncLogs: SyncLog[];
-}): Promise<{
-  postsResult: { inserted: number; updated: number; skipped: number };
-  analysesWritten: number;
-}> {
-  const db = getFirestoreDb();
-  if (!db) {
-    throw new Error('Firebase Firestore ยังไม่ได้ตั้งค่า Credentials');
-  }
-
-  try {
-    const batch = writeBatch(db);
-
-    for (const page of params.pages) {
-      const pageDoc: FirestoreFacebookPageDoc = {
-        pageId: clampString(page.pageId, 64),
-        pageName: clampString(page.pageName, 255),
-        pageUrl: clampString(page.pageUrl, 512),
-        isActive: page.isActive,
-        lastSyncAt: page.lastSyncAt,
-        createdAt: page.createdAt,
-      };
-      batch.set(
-        doc(db, FIRESTORE_COLLECTIONS.FACEBOOK_PAGES, pageDoc.pageId),
-        pageDoc,
-        { merge: true }
-      );
-    }
-
-    for (const cat of params.categories) {
-      const catDoc: FirestoreCategoryDoc = {
-        categoryId: clampString(cat.categoryId, 32),
-        categoryName: cat.categoryName,
-        description: clampString(cat.description, 500),
-      };
-      batch.set(
-        doc(db, FIRESTORE_COLLECTIONS.CATEGORIES, catDoc.categoryId),
-        catDoc,
-        { merge: true }
-      );
-    }
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(
-      error,
-      OperationType.WRITE,
-      FIRESTORE_COLLECTIONS.FACEBOOK_PAGES
-    );
-  }
-
-  const firestorePosts: FirestorePostDoc[] = params.posts.map((p) => ({
-    postId: p.postId,
-    pageId: p.pageId,
-    message: p.message,
-    createdTime: p.createdTime,
-    postType: p.postType,
-    permalinkUrl: p.permalinkUrl,
-    mediaUrl: p.imageUrl ?? null,
-    categoryId: p.categoryId,
-    likeCount: p.likeCount,
-    commentCount: p.commentCount,
-    shareCount: p.shareCount,
-    analyzed: p.analyzed,
-    analysisStatus: p.analysisStatus,
-    updatedAt: p.updatedAt,
-  }));
-
-  const postsResult = await upsertPostsBatchDeduplicated(firestorePosts);
-
-  const analyses: FirestorePostAnalysisDoc[] = params.posts
-    .filter((p) => p.analyzed)
-    .map((p) => ({
-      postId: p.postId,
-      categoryId: p.categoryId,
-      aiSummary: p.aiSummary,
-      keywords: p.keywords,
-      analyzedAt: p.updatedAt,
-    }));
-
-  const { written: analysesWritten } = await upsertPostAnalysisBatch(analyses);
-  await upsertStatsBatch(params.dailyStats, params.monthlyStats);
-
-  for (const log of params.syncLogs.slice(0, 5)) {
-    await recordSyncLogToFirestore({
-      pageId: log.pageId,
-      syncStatus: log.syncStatus,
-      newPosts: log.newPosts,
-      updatedPosts: log.updatedPosts,
-      errorMessage: log.errorMessage,
-      syncedAt: log.syncedAt,
-    });
-  }
-
-  invalidateAnalyticsCaches();
-  return { postsResult, analysesWritten };
-}
-
-/**
  * Fetches ONLY unanalyzed posts (analyzed == false) with strict limit.
  */
 export async function fetchPendingAnalysisPosts(
@@ -877,7 +807,7 @@ export async function checkFirebaseUsageStatus(): Promise<FirebaseUsageStatus> {
     return {
       isConnected: false,
       isAuthConfigured: false,
-      dataSourceMode: 'mock_data',
+      dataSourceMode: 'unavailable',
       planTarget: 'Spark Plan (Free)',
       projectId: null,
       lastCheckedAt: checkedAt,
@@ -886,7 +816,7 @@ export async function checkFirebaseUsageStatus(): Promise<FirebaseUsageStatus> {
       connectedPagesInFirestore: null,
       lastFirestoreSyncAt: null,
       reasonIfUnavailable:
-        'ยังไม่ได้ตั้งค่า Firebase Credentials — ระบบทำงานในโหมด Mock Data และไม่จำลองตัวเลขจาก Firestore',
+        'ยังไม่ได้ตั้งค่า Firebase Credentials — ไม่มีข้อมูล Firestore ให้แสดง',
     };
   }
 
@@ -924,7 +854,7 @@ export async function checkFirebaseUsageStatus(): Promise<FirebaseUsageStatus> {
 
     return {
       isConnected: true,
-      isAuthConfigured: true,
+      isAuthConfigured: false,
       dataSourceMode: 'firebase_firestore',
       planTarget: 'Spark Plan (Free)',
       projectId: cfg.projectId,
@@ -942,7 +872,7 @@ export async function checkFirebaseUsageStatus(): Promise<FirebaseUsageStatus> {
     return {
       isConnected: false,
       isAuthConfigured: true,
-      dataSourceMode: 'mock_data',
+      dataSourceMode: 'unavailable',
       planTarget: 'Spark Plan (Free)',
       projectId: cfg.projectId,
       lastCheckedAt: checkedAt,

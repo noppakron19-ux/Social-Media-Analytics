@@ -1,7 +1,5 @@
 import { useMemo, useState } from 'react';
 import {
-  BookmarkPlus,
-  Check,
   Download,
   FileSpreadsheet,
   Printer,
@@ -9,10 +7,11 @@ import {
 import {
   AnalysisReport,
   CategoryName,
+  DailyStat,
   FacebookPage,
+  MonthlyStat,
   Post,
 } from '../types/analytics';
-import { MOCK_TODAY_DATE } from '../data/mockData';
 import {
   deduplicatePostsByPostId,
   formatNumber,
@@ -29,24 +28,42 @@ interface ReportsViewProps {
   posts: Post[];
   pages: FacebookPage[];
   reportsHistory: AnalysisReport[];
-  onSaveReport: (report: AnalysisReport) => void;
+  dailyStats: DailyStat[];
+  monthlyStats: MonthlyStat[];
+  statsError: string | null;
+  isStatsLoading: boolean;
+  onRetryStats: () => void;
+  statsStartDate: string;
+  statsEndDate: string;
 }
 
 type ReportTab = 'daily' | 'weekly' | 'monthly';
+
+function todayDate(): string {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 10);
+}
 
 export default function ReportsView({
   posts,
   pages,
   reportsHistory,
-  onSaveReport,
+  dailyStats,
+  monthlyStats,
+  statsError,
+  isStatsLoading,
+  onRetryStats,
+  statsStartDate,
+  statsEndDate,
 }: ReportsViewProps) {
   const [reportType, setReportType] = useState<ReportTab>('weekly');
-  const [dailyDate, setDailyDate] = useState<string>(MOCK_TODAY_DATE);
-  const [weeklyEndDate, setWeeklyEndDate] = useState<string>(MOCK_TODAY_DATE);
+  const [dailyDate, setDailyDate] = useState<string>(todayDate());
+  const [weeklyEndDate, setWeeklyEndDate] = useState<string>(todayDate());
   const [monthlyMonth, setMonthlyMonth] = useState<string>(
-    MOCK_TODAY_DATE.slice(0, 7)
+    todayDate().slice(0, 7)
   );
-  const [savedNotice, setSavedNotice] = useState(false);
 
   const { uniquePosts } = useMemo(() => deduplicatePostsByPostId(posts), [posts]);
   const pageNameMap = useMemo(
@@ -89,6 +106,17 @@ export default function ReportsView({
       .sort((a, b) => b.createdTime.localeCompare(a.createdTime));
   }, [uniquePosts, dateWindow]);
 
+  const scopedDailyStats = useMemo(
+    () => dailyStats.filter((stat) => stat.date >= dateWindow.startDate && stat.date <= dateWindow.endDate),
+    [dailyStats, dateWindow]
+  );
+  const reportTotalPosts = useMemo(() => {
+    if (reportType === 'monthly') {
+      return monthlyStats.find((stat) => stat.month === monthlyMonth)?.totalPosts ?? 0;
+    }
+    return scopedDailyStats.reduce((sum, stat) => sum + stat.totalPosts, 0);
+  }, [reportType, monthlyStats, monthlyMonth, scopedDailyStats]);
+
   // Previous month calculation for Monthly comparison
   const prevMonthStats = useMemo(() => {
     if (reportType !== 'monthly') return null;
@@ -98,26 +126,26 @@ export default function ReportsView({
       2,
       '0'
     )}`;
-    const prevCount = uniquePosts.filter((p) => {
-      if (!p.createdTime.startsWith(prevYm)) return false;
-      return true;
-    }).length;
+    const prevCount = monthlyStats.find((stat) => stat.month === prevYm)?.totalPosts ?? 0;
 
-    const diff = scopedPosts.length - prevCount;
+    const diff = reportTotalPosts - prevCount;
     const pctChange =
       prevCount > 0 ? Number(((diff / prevCount) * 100).toFixed(1)) : null;
 
     return { prevYm, prevCount, diff, pctChange };
-  }, [reportType, monthlyMonth, uniquePosts, scopedPosts.length]);
+  }, [reportType, monthlyMonth, monthlyStats, reportTotalPosts]);
 
   const analytics = useMemo(() => {
     const spanDays = getDaySpanInclusive(dateWindow.startDate, dateWindow.endDate);
-    const avgPerDay = Number((scopedPosts.length / spanDays).toFixed(2));
+    const avgPerDay = Number((reportTotalPosts / spanDays).toFixed(2));
 
     // Category distribution
     const catCount = new Map<CategoryName, number>();
-    for (const p of scopedPosts) {
-      catCount.set(p.category, (catCount.get(p.category) ?? 0) + 1);
+    for (const stat of scopedDailyStats) {
+      for (const [name, count] of Object.entries(stat.categorySummary)) {
+        const categoryName = name as CategoryName;
+        catCount.set(categoryName, (catCount.get(categoryName) ?? 0) + (count ?? 0));
+      }
     }
     const sortedCategories = Array.from(catCount.entries()).sort(
       (a, b) => b[1] - a[1]
@@ -126,19 +154,14 @@ export default function ReportsView({
 
     // Peak day for weekly
     const dayCount = new Map<string, number>();
-    for (const p of scopedPosts) {
-      const d = p.createdTime.slice(0, 10);
-      dayCount.set(d, (dayCount.get(d) ?? 0) + 1);
+    for (const stat of scopedDailyStats) {
+      dayCount.set(stat.date, stat.totalPosts);
     }
     const topDayEntry = Array.from(dayCount.entries()).sort((a, b) => b[1] - a[1])[0];
 
     // Keywords frequency
     const kwCount = new Map<string, number>();
-    for (const p of scopedPosts) {
-      for (const kw of p.keywords) {
-        kwCount.set(kw, (kwCount.get(kw) ?? 0) + 1);
-      }
-    }
+    // Stats documents do not store topic keywords; do not infer them from a partial Posts page.
     const frequentTopics = Array.from(kwCount.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
@@ -146,7 +169,7 @@ export default function ReportsView({
 
     // Build dynamic Thai narrative summary
     let narrative = '';
-    if (scopedPosts.length === 0) {
+    if (reportTotalPosts === 0) {
       narrative = 'ไม่พบโพสต์ในช่วงเวลาและเพจที่เลือก';
     } else if (reportType === 'daily') {
       const topicsList = sortedCategories
@@ -154,12 +177,12 @@ export default function ReportsView({
         .join(', ');
       narrative = `ประจำวันที่ ${formatThaiDate(
         dateWindow.startDate
-      )} มีการเผยแพร่ทั้งหมด ${scopedPosts.length} โพสต์ หัวข้อที่เผยแพร่ ได้แก่ ${topicsList}`;
+      )} มีการเผยแพร่ทั้งหมด ${reportTotalPosts} โพสต์ หัวข้อที่เผยแพร่ ได้แก่ ${topicsList}`;
     } else if (reportType === 'weekly') {
       narrative = `ช่วงวันที่ ${formatThaiDate(
         dateWindow.startDate
       )} – ${formatThaiDate(dateWindow.endDate)} มีโพสต์รวม ${
-        scopedPosts.length
+        reportTotalPosts
       } โพสต์ เฉลี่ย ${avgPerDay} โพสต์/วัน วันที่โพสต์มากที่สุดคือ ${
         topDayEntry ? `${formatThaiDate(topDayEntry[0])} (${topDayEntry[1]} โพสต์)` : '-'
       } โดยหมวดหมู่เด่นคือ ${topCategory}`;
@@ -170,7 +193,7 @@ export default function ReportsView({
               prevMonthStats.pctChange
             )}% เทียบกับเดือนก่อนที่มี ${prevMonthStats.prevCount} โพสต์)`
           : '';
-      narrative = `ภาพรวมเดือนนี้มีโพสต์รวม ${scopedPosts.length} โพสต์ เฉลี่ย ${avgPerDay} โพสต์/วัน${cmpText} หมวดหมู่ที่มีการโพสต์มากที่สุดคือ ${topCategory}`;
+      narrative = `ภาพรวมเดือนนี้มีโพสต์รวม ${reportTotalPosts} โพสต์ เฉลี่ย ${avgPerDay} โพสต์/วัน${cmpText} หมวดหมู่ที่มีการโพสต์มากที่สุดคือ ${topCategory}`;
     }
 
     return {
@@ -181,7 +204,7 @@ export default function ReportsView({
       frequentTopics,
       narrative,
     };
-  }, [scopedPosts, dateWindow, reportType, prevMonthStats]);
+  }, [scopedDailyStats, reportTotalPosts, dateWindow, reportType, prevMonthStats]);
 
   const reportTitle =
     reportType === 'daily'
@@ -204,10 +227,11 @@ export default function ReportsView({
       reportTitle,
       periodLabel,
       pageLabel,
-      totalPosts: scopedPosts.length,
+      totalPosts: reportTotalPosts,
       averagePostsPerDay: analytics.avgPerDay,
       topCategory: analytics.topCategory,
       narrativeSummary: analytics.narrative,
+      postListNote: `รายการโพสต์เป็นข้อมูลที่โหลดอยู่ในหน้าปัจจุบัน (สูงสุด 50 รายการ); ตัวเลขสรุปคำนวณจาก Stats ของ Firestore`,
       posts: scopedPosts,
       pages,
     });
@@ -222,35 +246,38 @@ export default function ReportsView({
       reportTitle,
       periodLabel,
       pageLabel,
-      totalPosts: scopedPosts.length,
+      totalPosts: reportTotalPosts,
       averagePostsPerDay: analytics.avgPerDay,
       topCategory: analytics.topCategory,
       narrativeSummary: analytics.narrative,
+      postListNote: `รายการโพสต์เป็นข้อมูลที่โหลดอยู่ในหน้าปัจจุบัน (สูงสุด 50 รายการ); ตัวเลขสรุปคำนวณจาก Stats ของ Firestore`,
       posts: scopedPosts,
       pages,
     });
   };
 
-  const handleSaveSnapshot = () => {
-    const newReport: AnalysisReport = {
-      id: `rep-${Date.now()}`,
-      reportType,
-      startDate: dateWindow.startDate,
-      endDate: dateWindow.endDate,
-      pageFilterId: 'all',
-      totalPosts: scopedPosts.length,
-      averagePostsPerDay: analytics.avgPerDay,
-      topCategory: analytics.topCategory,
-      summary: analytics.narrative,
-      createdAt: new Date().toISOString(),
-    };
-    onSaveReport(newReport);
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 2500);
-  };
+  if (isStatsLoading) {
+    return <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 px-5 py-6 text-center text-sm text-blue-800">กำลังโหลด Stats จาก Firestore...</div>;
+  }
+  if (statsError) {
+    return <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-6 text-center text-sm text-amber-900"><p>โหลด Stats จาก Firestore ไม่สำเร็จ: {statsError}</p><button type="button" onClick={onRetryStats} className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-medium hover:bg-amber-100">ลองโหลดอีกครั้ง</button></div>;
+  }
+  if ((reportType === 'monthly' && monthlyStats.length === 0) || (reportType !== 'monthly' && dailyStats.length === 0)) {
+    return <div role="status" className="rounded-xl border border-slate-200 bg-white px-5 py-10 text-center text-sm text-slate-600">ยังไม่มี {reportType === 'monthly' ? 'Monthly' : 'Daily'} Stats ที่ยืนยัน Page ID ของเพจนี้ จึงยังสร้างรายงานไม่ได้</div>;
+  }
 
   return (
     <div className="space-y-6">
+      {statsError ? (
+        <div role="alert" className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+          <span>โหลด Stats จาก Firestore ไม่สำเร็จ: {statsError}</span>
+          <button type="button" onClick={onRetryStats} className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-medium hover:bg-amber-100">ลองโหลดอีกครั้ง</button>
+        </div>
+      ) : dailyStats.length === 0 && monthlyStats.length === 0 ? (
+        <div role="status" className="rounded-xl border border-slate-200 bg-white px-4 py-6 text-center text-sm text-slate-600">
+          ยังไม่มี Stats จริงใน Firestore สำหรับสร้างรายงาน
+        </div>
+      ) : null}
       {/* Controls & Export Actions (hidden on print) */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4 no-print">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -286,24 +313,6 @@ export default function ReportsView({
 
           {/* Export Buttons */}
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleSaveSnapshot}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
-            >
-              {savedNotice ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  <span className="text-emerald-700">บันทึกแล้ว</span>
-                </>
-              ) : (
-                <>
-                  <BookmarkPlus className="h-3.5 w-3.5 text-slate-500" />
-                  บันทึกลงประวัติรายงาน
-                </>
-              )}
-            </button>
-
             <button
               type="button"
               onClick={handleExportExcel}
@@ -347,6 +356,8 @@ export default function ReportsView({
                 id="rep-daily-date"
                 type="date"
                 value={dailyDate}
+                min={statsStartDate}
+                max={statsEndDate}
                 onChange={(e) => setDailyDate(e.target.value)}
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 tabular-nums focus:outline-none focus:border-blue-600"
               />
@@ -365,6 +376,8 @@ export default function ReportsView({
                 id="rep-week-end"
                 type="date"
                 value={weeklyEndDate}
+                min={statsStartDate}
+                max={statsEndDate}
                 onChange={(e) => setWeeklyEndDate(e.target.value)}
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 tabular-nums focus:outline-none focus:border-blue-600"
               />
@@ -383,6 +396,8 @@ export default function ReportsView({
                 id="rep-month"
                 type="month"
                 value={monthlyMonth}
+                min={statsStartDate.slice(0, 7)}
+                max={statsEndDate.slice(0, 7)}
                 onChange={(e) => setMonthlyMonth(e.target.value)}
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 tabular-nums focus:outline-none focus:border-blue-600"
               />
@@ -414,7 +429,7 @@ export default function ReportsView({
           <div className="p-4 rounded-lg bg-slate-50 border border-slate-200">
             <p className="text-xs text-slate-500">จำนวนโพสต์ทั้งหมด</p>
             <p className="mt-1 font-display text-2xl font-bold text-slate-900 tabular-nums">
-              {formatNumber(scopedPosts.length)}
+              {formatNumber(reportTotalPosts)}
             </p>
           </div>
 
@@ -486,7 +501,7 @@ export default function ReportsView({
         {/* Published Topics Breakdown & Post List */}
         <div>
           <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">
-            รายการโพสต์ในช่วงรายงาน ({scopedPosts.length} โพสต์)
+            โพสต์ในช่วงรายงานที่โหลดไว้ (สูงสุด 50 รายการ · ทั้งช่วงมี {reportTotalPosts} โพสต์จาก Stats)
           </h3>
 
           {scopedPosts.length === 0 ? (
@@ -529,7 +544,7 @@ export default function ReportsView({
                         {post.aiSummary}
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
-                        {post.likeCount} / {post.shareCount} / {post.commentCount}
+                        {formatNumber(post.likeCount)} / {formatNumber(post.shareCount)} / {formatNumber(post.commentCount)}
                       </td>
                     </tr>
                   ))}
@@ -544,7 +559,7 @@ export default function ReportsView({
       <section className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden no-print">
         <div className="px-5 py-4 border-b border-slate-200">
           <h3 className="font-display text-base font-semibold text-slate-900">
-            ประวัติรายงานสรุปที่บันทึกไว้ (AnalysisReports)
+            ประวัติรายงานสรุป
           </h3>
         </div>
         <div className="overflow-x-auto">
@@ -560,7 +575,13 @@ export default function ReportsView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {reportsHistory.map((rep) => (
+              {reportsHistory.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-5 py-8 text-center text-sm text-slate-500">
+                    ยังไม่มีระบบบันทึกประวัติรายงานใน Firestore
+                  </td>
+                </tr>
+              ) : reportsHistory.map((rep) => (
                 <tr key={rep.id} className="hover:bg-slate-50/60">
                   <td className="py-3 pl-5 pr-3 font-medium text-slate-900 whitespace-nowrap">
                     {rep.reportType === 'daily'

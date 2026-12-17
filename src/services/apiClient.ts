@@ -60,7 +60,7 @@ async function requestJson<T>(
   const normalizedBase = config.baseUrl.trim().replace(/\/+$/, '');
   if (!normalizedBase) {
     throw new Error(
-      'ยังไม่ได้กำหนด Future Backend URL (VITE_BACKEND_API_URL) — ขณะนี้ใช้งาน Firebase BaaS / Mock Mode โดยตรง'
+      'ยังไม่ได้กำหนด Future Backend URL (VITE_BACKEND_API_URL) — ระบบปัจจุบันเชื่อม Firebase BaaS โดยตรง'
     );
   }
 

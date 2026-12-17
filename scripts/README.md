@@ -37,7 +37,7 @@ npm run sync:facebook
 
 Before calling Meta, the script verifies that the configured Firestore database is reachable with a read-only metadata request. It then calls Meta's `/{page-id}/published_posts` edge, follows `paging.next`, deduplicates the fetched rows by Facebook Post ID, and writes batches of up to 450 documents to `posts/{postId}`. Firestore errors identify the operation, collection, batch, and affected document IDs without logging credentials. It reports fetched unique, inserted, and updated counts. Re-running the script updates the same document IDs instead of creating duplicates.
 
-The stored document follows the existing `FirestorePostDoc` model. Meta summary counts are requested for shares, likes, and comments; a count missing from the response is stored as zero to satisfy the current model. `mediaUrl` is null because this script does not download media. Posts start with `categoryId: cat-10`, `analyzed: false`, and `analysisStatus: pending` for the existing analysis workflow.
+The stored document follows the existing `FirestorePostDoc` model. Meta summary counts are requested for shares, likes, and comments; a count missing from the response is stored as `null` so it is not mistaken for a real zero. The script stores the first image URL returned by `full_picture` or an attachment and does not download media. Posts start with `categoryId: null`, `analyzed: false`, and `analysisStatus: pending` until a real category analysis is stored.
 
 ## Security and limitations
 
@@ -45,5 +45,5 @@ The stored document follows the existing `FirestorePostDoc` model. Meta summary 
 - No Rules are relaxed. This script does not make unauthenticated frontend reads possible.
 - The service account file and Meta token are never printed by the script. The credentials file must stay outside the repository.
 - Meta token expiry/revocation (Graph API error 190) and permission failures produce actionable errors without printing the token.
-- Sync writes the `posts` collection only. It does not update `facebook_pages`, `daily_stats`, `monthly_stats`, or `sync_logs`; the React app continues to display Mock Data until a separately scoped data-loading integration is implemented.
+- Sync writes the `posts` collection only. It does not update `facebook_pages`, `daily_stats`, `monthly_stats`, or `sync_logs`. The React app reads those collections separately and shows empty/error states when Firestore has no accessible records; it does not substitute Mock Data.
 - Meta may limit the available history and fields based on Page permissions, app mode/review, and API behavior. Successful prior Graph API testing does not by itself validate this local script's credentials or Firestore writes.

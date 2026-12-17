@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import {
   Bar,
   BarChart,
@@ -12,48 +12,37 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Cpu, Sparkles, Tags } from 'lucide-react';
+import { Tags } from 'lucide-react';
 import { Category, FacebookPage, Post } from '../types/analytics';
-import {
-  analyzeThaiPostContent,
-  buildOllamaPromptPayload,
-  deduplicatePostsByPostId,
-  formatNumber,
-} from '../services/postAnalyzer';
+import { deduplicatePostsByPostId, formatNumber } from '../services/postAnalyzer';
 
 interface TopicsViewProps {
   posts: Post[];
   pages: FacebookPage[];
   categories: Category[];
-  ollamaModel: string;
+  isAnalysisLoading: boolean;
+  analysisError: string | null;
+  onRetryAnalyses: () => void;
+  isPostsLoading: boolean;
+  postsError: string | null;
+  onRetryPosts: () => void;
 }
-
-const SAMPLE_PROMPT_TEXT =
-  'องค์การบริหารส่วนตำบลจัดประชุมประชาคมเพื่อรับฟังความคิดเห็นของประชาชน';
 
 export default function TopicsView({
   posts,
   pages,
   categories,
-  ollamaModel,
+  isAnalysisLoading,
+  analysisError,
+  onRetryAnalyses,
+  isPostsLoading,
+  postsError,
+  onRetryPosts,
 }: TopicsViewProps) {
-  const [sandboxText, setSandboxText] = useState<string>(SAMPLE_PROMPT_TEXT);
-  const [showOllamaPayload, setShowOllamaPayload] = useState(false);
 
   const { uniquePosts } = useMemo(() => deduplicatePostsByPostId(posts), [posts]);
 
-  const scopedPosts = uniquePosts;
-
-  // Live local AI test output
-  const sandboxResult = useMemo(
-    () => analyzeThaiPostContent(sandboxText),
-    [sandboxText]
-  );
-
-  const ollamaPayloadPreview = useMemo(
-    () => JSON.stringify(buildOllamaPromptPayload(sandboxText, ollamaModel), null, 2),
-    [sandboxText, ollamaModel]
-  );
+  const scopedPosts = uniquePosts.filter((post) => post.analyzed);
 
   // Category breakdown across all 10 categories
   const categoryStats = useMemo(() => {
@@ -64,12 +53,10 @@ export default function TopicsView({
         const catPosts = scopedPosts.filter((p) => p.category === cat.categoryName);
         const count = catPosts.length;
         const pct = total > 0 ? Number(((count / total) * 100).toFixed(1)) : 0;
-        const avgLikes =
-          count > 0
-            ? Math.round(
-                catPosts.reduce((sum, p) => sum + p.likeCount, 0) / count
-              )
-            : 0;
+        const postsWithLikes = catPosts.filter((post) => typeof post.likeCount === 'number');
+        const avgLikes = postsWithLikes.length > 0
+          ? Math.round(postsWithLikes.reduce((sum, post) => sum + (post.likeCount ?? 0), 0) / postsWithLikes.length)
+          : null;
 
         // Top keywords inside this category
         const kwFreq = new Map<string, number>();
@@ -149,17 +136,33 @@ export default function TopicsView({
       .map((c) => `${c.categoryName} (${c.count} โพสต์ · ${c.percentage}%)`)
       .join(', ');
 
-    const totalEngagement = scopedPosts.reduce(
-      (sum, p) => sum + p.likeCount + p.shareCount + p.commentCount,
-      0
+    const hasCompleteEngagement = scopedPosts.every(
+      (post) => typeof post.likeCount === 'number' && typeof post.shareCount === 'number' && typeof post.commentCount === 'number'
     );
+    const totalEngagement = hasCompleteEngagement
+      ? scopedPosts.reduce((sum, post) => sum + post.likeCount! + post.shareCount! + post.commentCount!, 0)
+      : null;
 
     return `จากการวิเคราะห์โพสต์จำนวน ${formatNumber(
       scopedPosts.length
-    )} โพสต์ของ ${pageLabel} พบว่าหมวดหมู่ที่มีการเผยแพร่มากที่สุด 3 อันดับแรก ได้แก่ ${top3} โดยมียอดการมีส่วนร่วมรวม (Like, Share และ Comment) ทั้งหมด ${formatNumber(
-      totalEngagement
-    )} ครั้ง เนื้อหาส่วนใหญ่สะท้อนการสื่อสารเชิงรุกด้านบริการประชาชน โครงการพัฒนาพื้นที่ และการแจ้งข้อมูลข่าวสารสำคัญอย่างต่อเนื่อง`;
+    )} โพสต์ของ ${pageLabel} ที่มีผลวิเคราะห์จริง พบหมวดหมู่ที่มีจำนวนสูงสุด ได้แก่ ${top3 || '-'} ยอด Engagement รวม${totalEngagement === null ? ' ยังสรุปไม่ได้เนื่องจากข้อมูลจาก Meta ไม่ครบทุกโพสต์' : ` ${formatNumber(totalEngagement)} ครั้ง`}`;
   }, [scopedPosts, pages, categoryStats]);
+
+  if (isPostsLoading) {
+    return <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 px-5 py-6 text-center text-sm text-blue-800">กำลังโหลด Posts จริงจาก Firestore...</div>;
+  }
+  if (postsError) {
+    return <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-6 text-center text-sm text-amber-900"><p>โหลด Posts จาก Firestore ไม่สำเร็จ: {postsError}</p><button type="button" onClick={onRetryPosts} className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-medium hover:bg-amber-100">ลองโหลด Posts อีกครั้ง</button></div>;
+  }
+  if (isAnalysisLoading) {
+    return <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 px-5 py-6 text-center text-sm text-blue-800">กำลังโหลดผลวิเคราะห์จาก Firestore...</div>;
+  }
+  if (analysisError) {
+    return <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-6 text-center text-sm text-amber-900"><p>โหลด post_analysis ไม่สำเร็จ: {analysisError}</p><button type="button" onClick={onRetryAnalyses} className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-medium hover:bg-amber-100">ลองโหลดผลวิเคราะห์อีกครั้ง</button></div>;
+  }
+  if (scopedPosts.length === 0) {
+    return <div role="status" className="rounded-xl border border-slate-200 bg-white px-5 py-10 text-center text-sm text-slate-600">ยังไม่มีโพสต์ที่มีผลวิเคราะห์จริงจาก Firestore ในหน้าที่โหลด</div>;
+  }
 
   return (
     <div className="space-y-6">
@@ -171,7 +174,7 @@ export default function TopicsView({
               สรุปภาพรวมเนื้อหาตามหัวข้อ
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              จำแนกหมวดหมู่ 10 กลุ่มหลัก พร้อมคำนวณสัดส่วนและแนวโน้มรายเดือน
+              ใช้หมวดหมู่และผลวิเคราะห์ที่บันทึกไว้ใน Firestore
             </p>
           </div>
         </div>
@@ -205,7 +208,7 @@ export default function TopicsView({
               </p>
             </div>
             <p className="mt-3 text-xs text-slate-500 tabular-nums">
-              วิเคราะห์จากฐานข้อมูลทั้งหมด {formatNumber(scopedPosts.length)} โพสต์ (10 หมวดหมู่)
+              ผลวิเคราะห์จาก Firestore {formatNumber(scopedPosts.length)} โพสต์ในหน้าที่โหลด (สูงสุด 50 รายการ)
             </p>
           </div>
         </div>
@@ -219,7 +222,7 @@ export default function TopicsView({
               จำนวนโพสต์ในแต่ละหมวดหมู่
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              เปรียบเทียบปริมาณโพสต์ทั้ง 10 หมวดหมู่
+              เปรียบเทียบข้อมูลตามหมวดหมู่ที่มีใน Firestore
             </p>
           </div>
           <div className="mt-4 h-80">
@@ -269,7 +272,7 @@ export default function TopicsView({
               แนวโน้มหัวข้อยอดนิยม 5 อันดับแรก
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              ติดตามการเปลี่ยนแปลงความถี่ของหัวข้อสำคัญในแต่ละเดือน
+              แนวโน้มจากโพสต์ที่โหลดและมีผลวิเคราะห์จริง
             </p>
           </div>
           <div className="mt-4 h-80">
@@ -315,99 +318,12 @@ export default function TopicsView({
         </div>
       </section>
 
-      {/* Interactive AI Topic Analysis Sandbox (Local Heuristic + Ollama Schema) */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
-          <div>
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4.5 w-4.5 text-blue-600" />
-              <h3 className="font-display text-base font-semibold text-slate-900">
-                ทดสอบระบบ AI วิเคราะห์หัวข้ออัตโนมัติ (รองรับ Ollama Local AI)
-              </h3>
-            </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              จำแนกหมวดหมู่ สรุปใจความ และสกัดคำสำคัญภาษาไทยได้ทันทีโดยไม่ใช้ API แบบเสียเงิน พร้อมโครงสร้างเชื่อม Ollama ในอนาคต
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setSandboxText(SAMPLE_PROMPT_TEXT)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-            >
-              ใส่ข้อความตัวอย่าง
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowOllamaPayload((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-            >
-              <Cpu className="h-3.5 w-3.5 text-slate-500" />
-              {showOllamaPayload ? 'ซ่อนโครงสร้าง Ollama' : 'ดูโครงสร้าง Ollama'}
-            </button>
-          </div>
-        </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-6 space-y-2">
-            <label
-              htmlFor="ai-sandbox-input"
-              className="block text-xs font-medium text-slate-600"
-            >
-              ข้อความโพสต์ที่ต้องการวิเคราะห์ (Input)
-            </label>
-            <textarea
-              id="ai-sandbox-input"
-              rows={4}
-              value={sandboxText}
-              onChange={(e) => setSandboxText(e.target.value)}
-              placeholder="พิมพ์หรือวางข้อความโพสต์ Facebook ภาษาไทยที่นี่..."
-              className="w-full p-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
-            />
-          </div>
-
-          <div className="lg:col-span-6 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-            <div className="text-xs font-semibold text-slate-700">
-              ผลลัพธ์การวิเคราะห์ (Output)
-            </div>
-            <div className="space-y-2 text-sm">
-              <div className="flex flex-col sm:flex-row sm:gap-2">
-                <span className="text-slate-500 w-24 shrink-0">Category:</span>
-                <span className="font-semibold text-blue-700">
-                  {sandboxResult.category}
-                </span>
-              </div>
-              <div className="flex flex-col sm:flex-row sm:gap-2">
-                <span className="text-slate-500 w-24 shrink-0">Summary:</span>
-                <span className="text-slate-900">{sandboxResult.summary}</span>
-              </div>
-              <div className="flex flex-col sm:flex-row sm:gap-2">
-                <span className="text-slate-500 w-24 shrink-0">Keywords:</span>
-                <span className="text-slate-800">
-                  {sandboxResult.keywords.length > 0
-                    ? sandboxResult.keywords.join(', ')
-                    : '-'}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {showOllamaPayload && (
-          <div className="p-4 rounded-xl bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto">
-            <div className="text-slate-400 mb-2">
-              POST /api/generate (โครงสร้างสำหรับเชื่อมต่อ Ollama Local Model: {ollamaModel})
-            </div>
-            <pre className="leading-relaxed">{ollamaPayloadPreview}</pre>
-          </div>
-        )}
-      </section>
-
-      {/* Full 10-Category Breakdown Table */}
+      {/* Firestore Category Breakdown Table */}
       <section className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200">
           <h3 className="font-display text-base font-semibold text-slate-900">
-            ตารางสรุปข้อมูลทั้ง 10 หมวดหมู่
+            ตารางสรุปหมวดหมู่จาก Firestore
           </h3>
         </div>
         <div className="overflow-x-auto">

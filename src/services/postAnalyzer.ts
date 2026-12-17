@@ -7,18 +7,7 @@ import {
   PostType,
 } from '../types/analytics';
 
-export const CATEGORY_NAME_TO_ID: Record<CategoryName, string> = {
-  ข่าวประชาสัมพันธ์: 'cat-1',
-  กิจกรรมและโครงการ: 'cat-2',
-  การประชุม: 'cat-3',
-  การก่อสร้างและโครงสร้างพื้นฐาน: 'cat-4',
-  การช่วยเหลือประชาชน: 'cat-5',
-  ข่าวสารราชการ: 'cat-6',
-  ประกาศแจ้งเตือน: 'cat-7',
-  การศึกษา: 'cat-8',
-  สาธารณสุข: 'cat-9',
-  'อื่น ๆ': 'cat-10',
-};
+export { CATEGORY_NAME_TO_ID } from '../config/categoryTaxonomy';
 
 export const AI_ANALYSIS_STATUS_META: Record<
   AIAnalysisStatus,
@@ -473,8 +462,10 @@ export function formatThaiDate(isoString: string, includeTime = false): string {
   return `${day} ${month} ${yearBE} · ${hh}:${mm} น.`;
 }
 
-export function formatNumber(n: number): string {
-  return new Intl.NumberFormat('th-TH').format(n);
+export function formatNumber(n: number | null | undefined): string {
+  return n === null || n === undefined
+    ? '—'
+    : new Intl.NumberFormat('th-TH').format(n);
 }
 
 /**

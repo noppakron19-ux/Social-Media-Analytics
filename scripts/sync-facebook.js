@@ -10,6 +10,7 @@ const scriptFileMetaToken = scriptEnv.parsed?.META_PAGE_ACCESS_TOKEN?.trim();
 const { getAdminFirestore } = require('./firebase-admin');
 
 const POSTS_COLLECTION = 'posts';
+const TRACKED_PAGE_ID = '472557406152242';
 const FIREBASE_DATABASE_ID =
   'ai-studio-socialmediaanaly-6c9cc455-c8ae-4f90-9f7a-ddfa63c5f966';
 const MAX_BATCH_WRITES = 450;
@@ -40,6 +41,9 @@ function validateConfig() {
 
   if (!/^\d+$/.test(pageId)) {
     throw new Error('META_PAGE_ID must contain only digits.');
+  }
+  if (pageId !== TRACKED_PAGE_ID) {
+    throw new Error(`META_PAGE_ID must be the configured tracked Page (${TRACKED_PAGE_ID}).`);
   }
   if (!/^v\d+\.\d+$/.test(version)) {
     throw new Error('META_GRAPH_API_VERSION must look like v27.0.');
@@ -132,7 +136,8 @@ function buildInitialUrl({ pageId, version, pageSize }) {
       'message',
       'created_time',
       'permalink_url',
-      'attachments{media_type,type}',
+      'full_picture',
+      'attachments{media_type,type,media,subattachments{media}}',
       'shares',
       'likes.limit(0).summary(true)',
       'comments.limit(0).summary(true)',
@@ -211,8 +216,22 @@ function classifyPostType(post) {
 }
 
 function numericCount(value) {
+  if (value === null || value === undefined || value === '') return null;
   const count = Number(value);
-  return Number.isFinite(count) && count >= 0 ? count : 0;
+  return Number.isFinite(count) && count >= 0 ? count : null;
+}
+
+function firstImageUrl(post) {
+  if (typeof post.full_picture === 'string' && post.full_picture) return post.full_picture;
+  for (const attachment of post.attachments?.data ?? []) {
+    const candidates = [
+      attachment.media?.image?.src,
+      ...(attachment.subattachments?.data ?? []).map((item) => item.media?.image?.src),
+    ];
+    const imageUrl = candidates.find((value) => typeof value === 'string' && value);
+    if (imageUrl) return imageUrl;
+  }
+  return null;
 }
 
 function mapFacebookPost(rawPost, pageId) {
@@ -240,8 +259,8 @@ function mapFacebookPost(rawPost, pageId) {
       typeof rawPost.permalink_url === 'string' && rawPost.permalink_url
         ? rawPost.permalink_url
         : `https://www.facebook.com/${encodeURIComponent(rawPost.id)}`,
-    mediaUrl: null,
-    categoryId: 'cat-10',
+    mediaUrl: firstImageUrl(rawPost),
+    categoryId: null,
     likeCount: numericCount(rawPost.likes?.summary?.total_count),
     commentCount: numericCount(rawPost.comments?.summary?.total_count),
     shareCount: numericCount(rawPost.shares?.count),

@@ -10,6 +10,7 @@ export interface ExportReportPayload {
   averagePostsPerDay: number;
   topCategory: string;
   narrativeSummary: string;
+  postListNote?: string;
   posts: Post[];
   pages: FacebookPage[];
 }
@@ -25,6 +26,7 @@ export function exportReportToExcel(payload: ExportReportPayload): void {
     { หัวข้อ: 'ค่าเฉลี่ยโพสต์ต่อวัน', ข้อมูล: payload.averagePostsPerDay },
     { หัวข้อ: 'หมวดหมู่ที่โพสต์มากที่สุด', ข้อมูล: payload.topCategory },
     { หัวข้อ: 'สรุปภาพรวม', ข้อมูล: payload.narrativeSummary },
+    ...(payload.postListNote ? [{ หัวข้อ: 'ขอบเขตรายการโพสต์', ข้อมูล: payload.postListNote }] : []),
     { หัวข้อ: 'วันที่ส่งออกข้อมูล', ข้อมูล: formatThaiDate(new Date().toISOString(), true) },
   ];
 
@@ -39,9 +41,9 @@ export function exportReportToExcel(payload: ExportReportPayload): void {
     'ข้อความโพสต์': post.message,
     'สรุปโดย AI': post.aiSummary,
     'คำสำคัญ': post.keywords.join(', '),
-    'ถูกใจ (Like)': post.likeCount,
-    'แชร์ (Share)': post.shareCount,
-    'ความคิดเห็น (Comment)': post.commentCount,
+    'ถูกใจ (Like)': post.likeCount ?? '',
+    'แชร์ (Share)': post.shareCount ?? '',
+    'ความคิดเห็น (Comment)': post.commentCount ?? '',
     'ลิงก์ต้นฉบับ': post.permalinkUrl,
   }));
 
@@ -97,7 +99,7 @@ export function exportReportToHtmlSnapshot(payload: ExportReportPayload): void {
         <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${escapeHtml(
           post.message.slice(0, 120)
         )}</td>
-        <td style="padding:8px;border-bottom:1px solid #e2e8f0;text-align:right;">${post.likeCount} / ${post.shareCount} / ${post.commentCount}</td>
+        <td style="padding:8px;border-bottom:1px solid #e2e8f0;text-align:right;">${post.likeCount ?? '—'} / ${post.shareCount ?? '—'} / ${post.commentCount ?? '—'}</td>
       </tr>`
     )
     .join('');
@@ -135,6 +137,7 @@ export function exportReportToHtmlSnapshot(payload: ExportReportPayload): void {
   <div class="summary"><strong>สรุปภาพรวม:</strong> ${escapeHtml(
     payload.narrativeSummary
   )}</div>
+  ${payload.postListNote ? `<p>${escapeHtml(payload.postListNote)}</p>` : ''}
   <table>
     <thead>
       <tr>

@@ -89,7 +89,7 @@ export default function Sidebar({
               </span>
               {item.id === 'posts' && (
                 <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
-                  {totalPostsCount}
+                  <span title="จำนวนโพสต์ที่โหลดอยู่ในหน้านี้ ไม่ใช่จำนวนทั้งหมด">{totalPostsCount}</span>
                 </span>
               )}
             </button>
@@ -97,11 +97,11 @@ export default function Sidebar({
         })}
       </nav>
 
-      {/* Quiet dataset context note (honest mode indicator, no fake telemetry) */}
+      {/* Data-source context */}
       <div className="px-5 py-4 border-t border-slate-200 text-xs text-slate-500 space-y-1">
-        <p className="font-medium text-slate-700">ชุดข้อมูลตัวอย่าง (Mock Data)</p>
+        <p className="font-medium text-slate-700">ข้อมูลจาก Firestore</p>
         <p className="leading-relaxed">
-          นับ 1 Post ID = 1 โพสต์ · เตรียมโครงสร้างสำหรับ Meta Graph API และ Ollama
+          1 Post ID = 1 โพสต์ · แสดงข้อมูลตามเอกสารที่โหลดได้
         </p>
       </div>
     </div>

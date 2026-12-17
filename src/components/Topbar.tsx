@@ -1,6 +1,5 @@
 import { CalendarDays, Database, Menu } from 'lucide-react';
 import { MenuSection } from '../types/analytics';
-import { MOCK_TODAY_DATE } from '../data/mockData';
 import { hasFirebaseConfig } from '../services/firebase';
 import { formatThaiDate } from '../services/postAnalyzer';
 
@@ -9,6 +8,8 @@ interface TopbarProps {
   onOpenMobileMenu: () => void;
   onNavigate: (menu: MenuSection) => void;
   isUsingLiveFirestore: boolean;
+  isPostsLoading: boolean;
+  postsError: string | null;
 }
 
 const MENU_TITLES: Record<MenuSection, { title: string; subtitle: string }> = {
@@ -22,7 +23,7 @@ const MENU_TITLES: Record<MenuSection, { title: string; subtitle: string }> = {
   },
   topics: {
     title: 'วิเคราะห์หัวข้อและเนื้อหา',
-    subtitle: 'จัดกลุ่มหัวข้ออัตโนมัติ วิเคราะห์คำสำคัญ และสรุปแนวโน้มเนื้อหาภาษาไทย',
+    subtitle: 'แสดงผลวิเคราะห์และคำสำคัญที่มีอยู่จริงใน post_analysis',
   },
   reports: {
     title: 'รายงานสรุป',
@@ -34,11 +35,20 @@ const MENU_TITLES: Record<MenuSection, { title: string; subtitle: string }> = {
   },
 };
 
+function currentDate(): string {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 10);
+}
+
 export default function Topbar({
   activeMenu,
   onOpenMobileMenu,
   onNavigate,
   isUsingLiveFirestore,
+  isPostsLoading,
+  postsError,
 }: TopbarProps) {
   const current = MENU_TITLES[activeMenu];
   const hasConfig = hasFirebaseConfig();
@@ -84,16 +94,20 @@ export default function Topbar({
             <span>
               {isUsingLiveFirestore
                 ? 'Cloud Firestore (Live)'
-                : hasConfig
-                  ? 'Firestore พร้อมใช้ (Mock Preview)'
-                  : 'โหมด Mock Data'}
+                : postsError
+                  ? 'Firestore โหลดไม่สำเร็จ'
+                  : isPostsLoading
+                    ? 'กำลังโหลด Firestore'
+                    : hasConfig
+                      ? 'Firestore ยังไม่พร้อม'
+                      : 'ยังไม่ได้ตั้งค่า Firestore'}
             </span>
           </button>
 
           <div className="hidden md:flex items-center gap-2 text-xs text-slate-600 whitespace-nowrap">
             <CalendarDays className="h-4 w-4 text-slate-400" />
             <span className="tabular-nums">
-              ข้อมูล ณ วันที่ {formatThaiDate(MOCK_TODAY_DATE)}
+              ข้อมูล ณ วันที่ {formatThaiDate(currentDate())}
             </span>
           </div>
 

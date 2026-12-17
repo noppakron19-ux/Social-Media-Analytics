@@ -26,12 +26,9 @@ import {
 } from '../types/analytics';
 import {
   AI_ANALYSIS_STATUS_META,
-  analyzeThaiPostContent,
-  CATEGORY_NAME_TO_ID,
   deduplicatePostsByPostId,
   formatNumber,
   formatThaiDate,
-  getPendingPostsForAnalysis,
   POST_TYPE_META,
   POST_TYPE_ORDER,
 } from '../services/postAnalyzer';
@@ -43,22 +40,18 @@ interface PostsViewProps {
   isPostsLoading: boolean;
   postsError: string | null;
   isUsingLiveFirestore: boolean;
-  isMockPreview: boolean;
+  pageNumber: number;
+  hasMorePosts: boolean;
+  canGoPrevious: boolean;
+  onNextPage: () => void;
+  onPreviousPage: () => void;
   onRetryPosts: () => void;
   initialPostTypeFilter?: PostType | 'all';
-  onUpdatePostAnalysis: (
-    postId: string,
-    updates: Pick<
-      Post,
-      'category' | 'categoryId' | 'aiSummary' | 'keywords' | 'analyzed' | 'analysisStatus' | 'updatedAt'
-    >
-  ) => void;
-  onAnalyzePendingPosts: () => number;
 }
 
 type SortOrder = 'newest' | 'oldest' | 'likes' | 'shares' | 'comments';
 
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 50;
 
 function PostThumbnail({ post }: { post: Post }) {
   const [imgError, setImgError] = useState(false);
@@ -110,11 +103,13 @@ export default function PostsView({
   isPostsLoading,
   postsError,
   isUsingLiveFirestore,
-  isMockPreview,
+  pageNumber,
+  hasMorePosts,
+  canGoPrevious,
+  onNextPage,
+  onPreviousPage,
   onRetryPosts,
   initialPostTypeFilter = 'all',
-  onUpdatePostAnalysis,
-  onAnalyzePendingPosts,
 }: PostsViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<CategoryName | 'all'>(
@@ -126,9 +121,7 @@ export default function PostsView({
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [sortOrder, setSortOrder] = useState<SortOrder>('newest');
-  const [currentPage, setCurrentPage] = useState(1);
   const [activePost, setActivePost] = useState<Post | null>(null);
-  const [batchAiNotice, setBatchAiNotice] = useState<string | null>(null);
 
   const pageNameMap = useMemo(
     () => new Map(pages.map((p) => [p.pageId, p.pageName])),
@@ -138,11 +131,6 @@ export default function PostsView({
   const { uniquePosts, duplicateCount } = useMemo(
     () => deduplicatePostsByPostId(posts),
     [posts]
-  );
-
-  const pendingPostsCount = useMemo(
-    () => getPendingPostsForAnalysis(uniquePosts).length,
-    [uniquePosts]
   );
 
   const filteredPosts = useMemo(() => {
@@ -185,12 +173,12 @@ export default function PostsView({
         return a.createdTime.localeCompare(b.createdTime);
       }
       if (sortOrder === 'likes') {
-        return b.likeCount - a.likeCount;
+        return (b.likeCount ?? -1) - (a.likeCount ?? -1);
       }
       if (sortOrder === 'shares') {
-        return b.shareCount - a.shareCount;
+        return (b.shareCount ?? -1) - (a.shareCount ?? -1);
       }
-      return b.commentCount - a.commentCount;
+      return (b.commentCount ?? -1) - (a.commentCount ?? -1);
     });
 
     return list;
@@ -205,48 +193,10 @@ export default function PostsView({
     pageNameMap,
   ]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredPosts.length / PAGE_SIZE));
-  const safePage = Math.min(currentPage, totalPages);
-  const paginatedPosts = filteredPosts.slice(
-    (safePage - 1) * PAGE_SIZE,
-    safePage * PAGE_SIZE
-  );
-  const currentCursorId =
-    paginatedPosts.length > 0
-      ? paginatedPosts[paginatedPosts.length - 1].postId
-      : null;
+  const paginatedPosts = filteredPosts;
 
   const handleFilterChange = (fn: () => void) => {
     fn();
-    setCurrentPage(1);
-  };
-
-  const handleRerunAi = (post: Post) => {
-    const res = analyzeThaiPostContent(post.message);
-    const nowIso = new Date().toISOString();
-    const updates = {
-      category: res.category,
-      categoryId: CATEGORY_NAME_TO_ID[res.category] ?? 'cat-10',
-      aiSummary: res.summary,
-      keywords: res.keywords,
-      analyzed: true,
-      analysisStatus: 'completed' as const,
-      updatedAt: nowIso,
-    };
-    onUpdatePostAnalysis(post.id, updates);
-    setActivePost({
-      ...post,
-      ...updates,
-    });
-  };
-
-  const handleRunPendingBatch = () => {
-    const processed = onAnalyzePendingPosts();
-    setBatchAiNotice(
-      processed > 0
-        ? `วิเคราะห์โพสต์ใหม่/ค้างตรวจสำเร็จ ${processed} โพสต์ (ข้ามโพสต์ที่วิเคราะห์แล้วเพื่อประหยัดทรัพยากร)`
-        : 'ไม่มีโพสต์สถานะ pending หรือ failed ที่ต้องวิเคราะห์เพิ่ม'
-    );
   };
 
   return (
@@ -291,17 +241,6 @@ export default function PostsView({
           className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
         >
           โหลด Posts จาก Firestore แล้ว {posts.length} รายการ (จำกัดไม่เกิน 50 รายการ)
-        </div>
-      )}
-      {!isPostsLoading && !postsError && isMockPreview && (
-        <div
-          role="status"
-          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
-        >
-          <p className="font-semibold">Mock Preview · ข้อมูลตัวอย่าง ไม่ใช่ข้อมูลจาก Firestore</p>
-          <p className="mt-1 text-xs text-amber-800">
-            แสดง {uniquePosts.length} โพสต์ตัวอย่าง เพื่อดูหน้าตาและเครื่องมือของหน้า Posts
-          </p>
         </div>
       )}
 
@@ -423,30 +362,8 @@ export default function PostsView({
           </div>
 
           <div className="lg:col-span-6 flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={handleRunPendingBatch}
-              disabled={isPostsLoading || pendingPostsCount === 0}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-blue-200 bg-blue-50 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              วิเคราะห์เฉพาะโพสต์ที่ค้าง ({pendingPostsCount})
-            </button>
           </div>
         </div>
-
-        {batchAiNotice && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
-            <span>{batchAiNotice}</span>
-            <button
-              type="button"
-              onClick={() => setBatchAiNotice(null)}
-              className="text-slate-500 hover:text-slate-900 font-medium"
-            >
-              ปิด
-            </button>
-          </div>
-        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pt-1 border-t border-slate-100">
           <div className="tabular-nums">
@@ -454,16 +371,11 @@ export default function PostsView({
               'กำลังโหลดข้อมูล Posts...'
             ) : postsError ? (
               'ยังไม่สามารถระบุจำนวน Posts ใน Firestore ได้'
-            ) : isMockPreview ? (
-              <>
-                Mock Preview: แสดง <strong className="text-slate-900">{filteredPosts.length}</strong>{' '}
-                จาก {uniquePosts.length} โพสต์ตัวอย่าง (Limit {PAGE_SIZE} รายการ/หน้า)
-              </>
             ) : (
               <>
-                แสดงผล <strong className="text-slate-900">{filteredPosts.length}</strong>{' '}
-                โพสต์ จากทั้งหมด {uniquePosts.length} โพสต์ (ตรวจ Post ID ซ้ำ: ข้าม{' '}
-                {duplicateCount} · Limit {PAGE_SIZE} รายการ/หน้า)
+                แสดง <strong className="text-slate-900">{filteredPosts.length}</strong>{' '}
+                จาก {uniquePosts.length} รายการที่โหลดจาก Firestore (ตรวจ Post ID ซ้ำ: ข้าม{' '}
+                {duplicateCount}) · ค้นหา/กรอง/เรียงในหน้าที่โหลดอยู่
               </>
             )}
           </div>
@@ -480,7 +392,6 @@ export default function PostsView({
                 setSelectedPostType('all');
                 setStartDate('');
                 setEndDate('');
-                setCurrentPage(1);
               }}
               className="text-blue-600 hover:text-blue-700 font-medium"
             >
@@ -596,16 +507,20 @@ export default function PostsView({
                         >
                           รายละเอียด
                         </button>
-                        <a
-                          href={post.permalinkUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-blue-600 hover:bg-blue-50 transition-colors"
-                          title="เปิดดูโพสต์ต้นฉบับบน Facebook"
-                        >
-                          ต้นฉบับ
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
+                        {post.permalinkUrl ? (
+                          <a
+                            href={post.permalinkUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-blue-600 hover:bg-blue-50 transition-colors"
+                            title="เปิดดูโพสต์ต้นฉบับบน Facebook"
+                          >
+                            ต้นฉบับ
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        ) : (
+                          <span className="text-xs text-slate-400">ไม่มีลิงก์ต้นฉบับ</span>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -622,39 +537,22 @@ export default function PostsView({
               ? 'กำลังโหลดรายการโพสต์...'
               : postsError
                 ? 'จำนวนหน้าไม่พร้อมใช้งาน เนื่องจากโหลด Firestore ไม่สำเร็จ'
-                : `${isMockPreview ? 'Mock Preview · ' : ''}หน้า ${safePage} จาก ${totalPages} (${filteredPosts.length} รายการ · Cursor Pagination / Limit ${PAGE_SIZE}${
-                  currentCursorId ? ` · Cursor: ${currentCursorId.slice(-8)}` : ''
-                })`}
+                : `หน้า ${pageNumber} · ${filteredPosts.length} รายการในหน้าปัจจุบัน · Cursor Pagination / Limit ${PAGE_SIZE}`}
           </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={isPostsLoading || Boolean(postsError) || safePage <= 1}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              disabled={isPostsLoading || Boolean(postsError) || !canGoPrevious}
+              onClick={onPreviousPage}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               ก่อนหน้า
             </button>
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
-              <button
-                key={pageNum}
-                type="button"
-                onClick={() => setCurrentPage(pageNum)}
-                disabled={isPostsLoading || Boolean(postsError)}
-                className={`h-8 min-w-8 px-2 rounded-md text-xs font-medium tabular-nums transition-colors ${
-                  pageNum === safePage
-                    ? 'bg-blue-600 text-white'
-                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                {pageNum}
-              </button>
-            ))}
             <button
               type="button"
-              disabled={isPostsLoading || Boolean(postsError) || safePage >= totalPages}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              disabled={isPostsLoading || Boolean(postsError) || !hasMorePosts}
+              onClick={onNextPage}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               ถัดไป
@@ -696,6 +594,9 @@ export default function PostsView({
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                 <span className="font-semibold text-blue-700 text-sm">
                   {pageNameMap.get(activePost.pageId) ?? activePost.pageId}
+                </span>
+                <span className="font-mono text-[11px] text-slate-500">
+                  Page ID: {activePost.pageId}
                 </span>
                 <span className="tabular-nums">
                   {formatThaiDate(activePost.createdTime, true)}
@@ -777,14 +678,6 @@ export default function PostsView({
                     <Sparkles className="h-4 w-4 text-blue-600" />
                     ผลวิเคราะห์หมวดหมู่และสรุปเนื้อหา
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleRerunAi(activePost)}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    วิเคราะห์ใหม่
-                  </button>
                 </div>
 
                 <div className="text-sm space-y-1.5">
@@ -815,15 +708,17 @@ export default function PostsView({
             </div>
 
             <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
-              <a
-                href={activePost.permalinkUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 transition-colors"
-              >
-                เปิดดูโพสต์ต้นฉบับบน Facebook
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
+              {activePost.permalinkUrl ? (
+                <a
+                  href={activePost.permalinkUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 transition-colors"
+                >
+                  เปิดดูโพสต์ต้นฉบับบน Facebook
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              ) : <span className="text-xs text-slate-500">ไม่มีลิงก์ต้นฉบับ</span>}
               <button
                 type="button"
                 onClick={() => setActivePost(null)}

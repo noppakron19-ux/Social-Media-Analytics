@@ -6,15 +6,7 @@ import PostsView from './components/PostsView';
 import TopicsView from './components/TopicsView';
 import ReportsView from './components/ReportsView';
 import SettingsView from './components/SettingsView';
-import {
-  INITIAL_CATEGORIES,
-  INITIAL_FACEBOOK_PAGES,
-  INITIAL_POSTS,
-  INITIAL_REPORTS,
-  INITIAL_SETTINGS,
-  INITIAL_SYNC_LOGS,
-  MOCK_TODAY_DATE,
-} from './data/mockData';
+import { CATEGORY_ID_TO_NAME, CATEGORY_TAXONOMY } from './config/categoryTaxonomy';
 import {
   AnalysisReport,
   CategoryName,
@@ -24,13 +16,11 @@ import {
   MenuSection,
   MonthlyStat,
   Post,
-  PostAnalysis,
   PostType,
-  SyncLog,
   SystemSettings,
 } from './types/analytics';
-import { FirestorePostAnalysisDoc, FirestorePostDoc } from './types/firestore';
-import { hasFirebaseConfig, testFirestoreConnection } from './services/firebase';
+import { FirestorePostAnalysisDoc, FirestorePostDoc, TRACKED_FACEBOOK_PAGE_ID } from './types/firestore';
+import { hasFirebaseConfig } from './services/firebase';
 import {
   clearFirestoreMemoryCache,
   fetchDailyStatsRange,
@@ -38,43 +28,57 @@ import {
   fetchMonthlyStatsRange,
   fetchPostAnalyses,
   fetchPostsWithCursor,
-  fetchSyncLogs,
-  seedAnalyticsDatasetToFirestore,
-  upsertPostAnalysisBatch,
-  upsertStatsBatch,
 } from './services/firestoreService';
-import {
-  analyzeThaiPostContent,
-  CATEGORY_NAME_TO_ID,
-  deduplicatePostsByPostId,
-  getPendingPostsForAnalysis,
-} from './services/postAnalyzer';
-import {
-  buildDailyStatsCollection,
-  buildMonthlyStatsCollection,
-  clearStatsMemoryCache,
-} from './services/statsAggregationService';
+import { deduplicatePostsByPostId } from './services/postAnalyzer';
+import { clearStatsMemoryCache } from './services/statsAggregationService';
+
+function todayDate(): string {
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 10);
+}
+
+const DEFAULT_SETTINGS: SystemSettings = {
+  metaGraphApiVersion: 'v27.0',
+  metaApiBaseUrl: 'https://graph.facebook.com',
+  syncIntervalMinutes: 60,
+  autoDeduplicateByPostId: true,
+  ollamaEndpoint: 'http://localhost:11434',
+  ollamaModel: 'llama3.1',
+  ollamaEnabled: false,
+  futureBackendApiBaseUrl: '',
+  postRetentionMonths: 12,
+  syncLogRetentionDays: 90,
+  useSummaryCollectionsForDashboard: true,
+  enableMemoryCache: true,
+};
 
 const DEFAULT_DASHBOARD_FILTERS: DashboardFilterState = {
-  startDate: '2026-06-01',
-  endDate: MOCK_TODAY_DATE,
+  startDate: `${Number(todayDate().slice(0, 4)) - 1}${todayDate().slice(4)}`,
+  endDate: todayDate(),
   pageId: 'all',
   postType: 'all',
   granularity: 'monthly',
 };
 
-const CATEGORY_ID_TO_NAME = new Map<string, CategoryName>(
-  INITIAL_CATEGORIES.map((c) => [c.categoryId, c.categoryName])
-);
+function defaultStatsRange() {
+  return {
+    startDate: DEFAULT_DASHBOARD_FILTERS.startDate,
+    endDate: DEFAULT_DASHBOARD_FILTERS.endDate,
+    startMonth: DEFAULT_DASHBOARD_FILTERS.startDate.slice(0, 7),
+    endMonth: DEFAULT_DASHBOARD_FILTERS.endDate.slice(0, 7),
+  };
+}
 
 function mapFirestorePosts(
   docs: FirestorePostDoc[],
-  analysesMap: Map<string, FirestorePostAnalysisDoc>
+  analysesMap: Map<string, FirestorePostAnalysisDoc>,
+  categoryNames: Map<string, CategoryName>
 ): Post[] {
   return docs.map((post) => {
     const analysis = analysesMap.get(post.postId);
-    const category =
-      CATEGORY_ID_TO_NAME.get(analysis?.categoryId ?? post.categoryId) ?? 'อื่น ๆ';
+    const categoryId = analysis?.categoryId ?? null;
+    const category = categoryId ? categoryNames.get(categoryId) ?? categoryId : '—';
 
     return {
       id: post.postId,
@@ -89,14 +93,12 @@ function mapFirestorePosts(
       likeCount: post.likeCount,
       shareCount: post.shareCount,
       commentCount: post.commentCount,
-      categoryId: analysis?.categoryId ?? post.categoryId,
+      categoryId: categoryId ?? '',
       category,
-      aiSummary:
-        analysis?.aiSummary ??
-        (post.analyzed ? 'วิเคราะห์เรียบร้อยแล้ว' : 'รอการวิเคราะห์เนื้อหาด้วย AI'),
+      aiSummary: analysis?.aiSummary ?? '',
       keywords: analysis?.keywords ?? [],
-      analyzed: post.analyzed,
-      analysisStatus: post.analysisStatus,
+      analyzed: Boolean(analysis),
+      analysisStatus: analysis ? 'completed' : post.analysisStatus,
       updatedAt: post.updatedAt,
     };
   });
@@ -107,26 +109,32 @@ export default function App() {
   const [activeMenu, setActiveMenu] = useState<MenuSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [pages, setPages] = useState<FacebookPage[]>(INITIAL_FACEBOOK_PAGES);
-  const [posts, setPosts] = useState<Post[]>(INITIAL_POSTS);
-  const [categories] = useState(INITIAL_CATEGORIES);
-  const [syncLogs, setSyncLogs] = useState<SyncLog[]>(INITIAL_SYNC_LOGS);
-  const [reportsHistory, setReportsHistory] =
-    useState<AnalysisReport[]>(INITIAL_REPORTS);
-  const [settings, setSettings] = useState<SystemSettings>(INITIAL_SETTINGS);
+  const [pages, setPages] = useState<FacebookPage[]>([]);
+  const [posts, setPosts] = useState<Post[]>([]);
+  const categories = CATEGORY_TAXONOMY;
+  const reportsHistory: AnalysisReport[] = [];
+  const [settings, setSettings] = useState<SystemSettings>(DEFAULT_SETTINGS);
 
-  const [liveDailyStats, setLiveDailyStats] = useState<DailyStat[] | null>(null);
-  const [liveMonthlyStats, setLiveMonthlyStats] = useState<MonthlyStat[] | null>(
-    null
-  );
+  const [liveDailyStats, setLiveDailyStats] = useState<DailyStat[]>([]);
+  const [liveMonthlyStats, setLiveMonthlyStats] = useState<MonthlyStat[]>([]);
+  const [isStatsLoading, setIsStatsLoading] = useState(firebaseConfigured);
+  const [statsError, setStatsError] = useState<string | null>(null);
+  const [isAnalysisLoading, setIsAnalysisLoading] = useState(firebaseConfigured);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [isPostsLoading, setIsPostsLoading] = useState(firebaseConfigured);
   const [postsError, setPostsError] = useState<string | null>(null);
   const [isUsingLiveFirestore, setIsUsingLiveFirestore] = useState(false);
+  const [hasMorePosts, setHasMorePosts] = useState(false);
+  const [postsPageNumber, setPostsPageNumber] = useState(1);
   const isMountedRef = useRef(false);
   const postsRequestIdRef = useRef(0);
   const supportingRequestIdRef = useRef(0);
   const firestorePostsRef = useRef<FirestorePostDoc[] | null>(null);
   const postAnalysesRef = useRef<Map<string, FirestorePostAnalysisDoc>>(new Map());
+  const categoryNamesRef = useRef<Map<string, CategoryName>>(CATEGORY_ID_TO_NAME);
+  const postsCursorStackRef = useRef<Array<string | null>>([null]);
+  const postsCursorIndexRef = useRef(0);
+  const nextPostsCursorRef = useRef<string | null>(null);
 
   const [dashboardFilters, setDashboardFilters] = useState<DashboardFilterState>(
     DEFAULT_DASHBOARD_FILTERS
@@ -134,10 +142,6 @@ export default function App() {
   const [postsInitialTypeFilter, setPostsInitialTypeFilter] = useState<
     PostType | 'all'
   >('all');
-
-  useEffect(() => {
-    void testFirestoreConnection();
-  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -148,14 +152,14 @@ export default function App() {
     };
   }, []);
 
-  const loadPostsFromFirestore = useCallback(async (useCache: boolean) => {
+  const loadPostsFromFirestore = useCallback(async (useCache: boolean, cursor: string | null = null) => {
     const requestId = ++postsRequestIdRef.current;
     setIsPostsLoading(true);
     setPostsError(null);
 
     try {
       const postsPage = await fetchPostsWithCursor(
-        { limit: 50, sortOrder: 'desc' },
+        { limit: 50, pageId: TRACKED_FACEBOOK_PAGE_ID, sortOrder: 'desc', ...(cursor ? { cursor } : {}) },
         { useCache }
       );
       if (!isMountedRef.current || requestId !== postsRequestIdRef.current) {
@@ -163,15 +167,34 @@ export default function App() {
       }
 
       firestorePostsRef.current = postsPage.items;
-      setPosts(mapFirestorePosts(postsPage.items, postAnalysesRef.current));
+      nextPostsCursorRef.current = postsPage.nextCursor;
+      setHasMorePosts(postsPage.hasMore);
+      setPosts(mapFirestorePosts(postsPage.items, postAnalysesRef.current, categoryNamesRef.current));
       setIsUsingLiveFirestore(true);
       setPostsError(null);
+      setIsAnalysisLoading(true);
+      setAnalysisError(null);
+      void fetchPostAnalyses(postsPage.items.map((post) => post.postId), useCache)
+        .then((analyses) => {
+          if (!isMountedRef.current || requestId !== postsRequestIdRef.current) return;
+          postAnalysesRef.current = analyses;
+          setPosts(mapFirestorePosts(postsPage.items, analyses, categoryNamesRef.current));
+          setIsAnalysisLoading(false);
+        })
+        .catch((error) => {
+          if (!isMountedRef.current || requestId !== postsRequestIdRef.current) return;
+          setAnalysisError(error instanceof Error ? error.message : 'โหลดผลวิเคราะห์ไม่สำเร็จ');
+          setIsAnalysisLoading(false);
+        });
       return { hasData: postsPage.items.length > 0 };
     } catch (error) {
       if (isMountedRef.current && requestId === postsRequestIdRef.current) {
         firestorePostsRef.current = null;
         setPosts([]);
         setIsUsingLiveFirestore(false);
+        setHasMorePosts(false);
+        nextPostsCursorRef.current = null;
+        setIsAnalysisLoading(false);
         setPostsError(
           error instanceof Error ? error.message : 'เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ'
         );
@@ -185,75 +208,122 @@ export default function App() {
     }
   }, []);
 
+  const loadNextPostsPage = useCallback(() => {
+    const cursor = nextPostsCursorRef.current;
+    if (!cursor) return;
+    const nextIndex = postsCursorIndexRef.current + 1;
+    postsCursorStackRef.current[nextIndex] = cursor;
+    postsCursorIndexRef.current = nextIndex;
+    setPostsPageNumber(nextIndex + 1);
+    void loadPostsFromFirestore(settings.enableMemoryCache, cursor);
+  }, [loadPostsFromFirestore, settings.enableMemoryCache]);
+
+  const loadPreviousPostsPage = useCallback(() => {
+    const previousIndex = postsCursorIndexRef.current - 1;
+    if (previousIndex < 0) return;
+    const cursor = postsCursorStackRef.current[previousIndex] ?? null;
+    postsCursorIndexRef.current = previousIndex;
+    setPostsPageNumber(previousIndex + 1);
+    void loadPostsFromFirestore(settings.enableMemoryCache, cursor);
+  }, [loadPostsFromFirestore, settings.enableMemoryCache]);
+
   const loadSupportingFirestoreData = useCallback(async (useCache: boolean) => {
     const requestId = ++supportingRequestIdRef.current;
+    setIsStatsLoading(true);
+    setIsAnalysisLoading(true);
+    const statsRange = defaultStatsRange();
     const results = await Promise.allSettled([
       fetchFacebookPages(useCache),
-      fetchPostAnalyses(useCache),
-      fetchDailyStatsRange('2020-01-01', '2030-12-31', useCache),
-      fetchMonthlyStatsRange('2020-01', '2030-12', useCache),
-      fetchSyncLogs(20),
+      fetchDailyStatsRange(statsRange.startDate, statsRange.endDate, useCache),
+      fetchMonthlyStatsRange(statsRange.startMonth, statsRange.endMonth, useCache),
     ]);
 
     if (!isMountedRef.current || requestId !== supportingRequestIdRef.current) {
       return;
     }
 
-    const [pagesResult, analysesResult, dailyResult, monthlyResult, logsResult] = results;
+    const [pagesResult, dailyResult, monthlyResult] = results;
+    const failedStats = [dailyResult, monthlyResult]
+      .filter((result) => result.status === 'rejected')
+      .map((result) => result.status === 'rejected' ? String(result.reason?.message ?? result.reason) : '');
+    setStatsError(failedStats.length ? failedStats.join(' · ') : null);
+    setIsStatsLoading(false);
 
     if (pagesResult.status === 'fulfilled') {
-      const mappedPages: FacebookPage[] = pagesResult.value.map((page) => ({
-        id: page.pageId,
-        pageId: page.pageId,
-        pageName: page.pageName,
-        pageUrl: page.pageUrl,
-        isActive: page.isActive,
-        accessTokenConfiguredOnBackend: false,
-        lastSyncAt: page.lastSyncAt,
-        createdAt: page.createdAt,
-        status: page.isActive ? 'awaiting_api' : 'paused',
-        categoryLabel: 'เพจในระบบ Firestore',
-        followersCount: 0,
-      }));
-      setPages(mappedPages.length > 0 ? mappedPages : INITIAL_FACEBOOK_PAGES);
+      const mappedPages: FacebookPage[] = pagesResult.value
+        .filter((page) => page.pageId === TRACKED_FACEBOOK_PAGE_ID)
+        .map((page) => ({
+          id: page.pageId,
+          pageId: page.pageId,
+          pageName: page.pageName,
+          pageUrl: page.pageUrl,
+          isActive: page.isActive,
+          accessTokenConfiguredOnBackend: false,
+          lastSyncAt: page.lastSyncAt,
+          createdAt: page.createdAt,
+          status: page.isActive ? 'awaiting_api' : 'paused',
+          categoryLabel: 'เพจในระบบ Firestore',
+          followersCount: 0,
+        }));
+      setPages(mappedPages);
     } else {
+      setPages([]);
       console.warn(
-        'Firestore Pages load failed; retaining current Pages.',
+        'Firestore Pages load failed.',
         pagesResult.reason
       );
     }
 
-    if (analysesResult.status === 'fulfilled') {
-      postAnalysesRef.current = analysesResult.value;
-      if (firestorePostsRef.current !== null) {
-        setPosts(mapFirestorePosts(firestorePostsRef.current, analysesResult.value));
-      }
-    } else {
-      console.warn(
-        'Firestore post analyses load failed; Posts remain available.',
-        analysesResult.reason
-      );
-    }
-
     if (dailyResult.status === 'fulfilled') {
-      setLiveDailyStats(dailyResult.value.length > 0 ? dailyResult.value : null);
+      setLiveDailyStats(dailyResult.value);
     } else {
-      setLiveDailyStats(null);
+      setLiveDailyStats([]);
       console.warn('Firestore daily stats load failed.', dailyResult.reason);
     }
 
     if (monthlyResult.status === 'fulfilled') {
-      setLiveMonthlyStats(monthlyResult.value.length > 0 ? monthlyResult.value : null);
+      setLiveMonthlyStats(monthlyResult.value);
     } else {
-      setLiveMonthlyStats(null);
+      setLiveMonthlyStats([]);
       console.warn('Firestore monthly stats load failed.', monthlyResult.reason);
     }
 
-    if (logsResult.status === 'fulfilled') {
-      if (logsResult.value.length > 0) setSyncLogs(logsResult.value);
-    } else {
-      console.warn('Firestore sync logs load failed.', logsResult.reason);
+  }, []);
+
+  const retryPostAnalyses = useCallback(async () => {
+    setIsAnalysisLoading(true);
+    setAnalysisError(null);
+    try {
+      const postIds = firestorePostsRef.current?.map((post) => post.postId) ?? [];
+      const analyses = await fetchPostAnalyses(postIds, false);
+      if (!isMountedRef.current) return;
+      postAnalysesRef.current = analyses;
+      if (firestorePostsRef.current !== null) {
+        setPosts(mapFirestorePosts(firestorePostsRef.current, analyses, categoryNamesRef.current));
+      }
+    } catch (error) {
+      if (isMountedRef.current) setAnalysisError(error instanceof Error ? error.message : 'โหลดผลวิเคราะห์ไม่สำเร็จ');
+    } finally {
+      if (isMountedRef.current) setIsAnalysisLoading(false);
     }
+  }, []);
+
+  const retryDashboardStats = useCallback(async () => {
+    setIsStatsLoading(true);
+    setStatsError(null);
+    const statsRange = defaultStatsRange();
+    const [dailyResult, monthlyResult] = await Promise.allSettled([
+      fetchDailyStatsRange(statsRange.startDate, statsRange.endDate, false),
+      fetchMonthlyStatsRange(statsRange.startMonth, statsRange.endMonth, false),
+    ]);
+    if (!isMountedRef.current) return;
+    setLiveDailyStats(dailyResult.status === 'fulfilled' ? dailyResult.value : []);
+    setLiveMonthlyStats(monthlyResult.status === 'fulfilled' ? monthlyResult.value : []);
+    const errors = [dailyResult, monthlyResult]
+      .filter((result) => result.status === 'rejected')
+      .map((result) => result.status === 'rejected' ? String(result.reason?.message ?? result.reason) : '');
+    setStatsError(errors.length ? errors.join(' · ') : null);
+    setIsStatsLoading(false);
   }, []);
 
   const loadFromFirestore = useCallback(
@@ -271,57 +341,47 @@ export default function App() {
     if (!firebaseConfigured) {
       setIsUsingLiveFirestore(false);
       setIsPostsLoading(false);
-      setPostsError(null);
+      setPostsError('ยังไม่ได้ตั้งค่า Firebase จึงไม่สามารถโหลด Posts จาก Firestore ได้');
+      setStatsError('ยังไม่ได้ตั้งค่า Firebase จึงไม่สามารถโหลดสถิติจาก Firestore ได้');
+      setIsStatsLoading(false);
+      setAnalysisError('ยังไม่ได้ตั้งค่า Firebase จึงไม่สามารถโหลดผลวิเคราะห์จาก Firestore ได้');
+      setIsAnalysisLoading(false);
+      setHasMorePosts(false);
+      setPostsPageNumber(1);
+      postsCursorStackRef.current = [null];
+      postsCursorIndexRef.current = 0;
+      nextPostsCursorRef.current = null;
       firestorePostsRef.current = null;
       postAnalysesRef.current = new Map();
-      setLiveDailyStats(null);
-      setLiveMonthlyStats(null);
-      setPages(INITIAL_FACEBOOK_PAGES);
-      setPosts(INITIAL_POSTS);
-      setSyncLogs(INITIAL_SYNC_LOGS);
+      setLiveDailyStats([]);
+      setLiveMonthlyStats([]);
+      setPages([]);
+      setPosts([]);
       return;
     }
+    postsCursorStackRef.current = [null];
+    postsCursorIndexRef.current = 0;
+    nextPostsCursorRef.current = null;
+    setPostsPageNumber(1);
     void loadFromFirestore(settings.enableMemoryCache);
   }, [firebaseConfigured, settings.enableMemoryCache, loadFromFirestore]);
-
-  const canWriteFirestore = firebaseConfigured;
 
   const uniquePostCount = useMemo(
     () => deduplicatePostsByPostId(posts).uniquePosts.length,
     [posts]
   );
 
-  const postAnalyses = useMemo<PostAnalysis[]>(
-    () =>
-      posts
-        .filter((p) => p.analyzed)
-        .map((p) => ({
-          postId: p.postId,
-          categoryId: p.categoryId,
-          aiSummary: p.aiSummary,
-          keywords: p.keywords,
-          analyzedAt: p.updatedAt,
-        })),
-    [posts]
-  );
-
   const dailyStats = useMemo(
-    () =>
-      isUsingLiveFirestore && liveDailyStats
-        ? liveDailyStats
-        : buildDailyStatsCollection(posts),
-    [isUsingLiveFirestore, liveDailyStats, posts]
+    () => liveDailyStats,
+    [liveDailyStats]
   );
 
   const monthlyStats = useMemo(
-    () =>
-      isUsingLiveFirestore && liveMonthlyStats
-        ? liveMonthlyStats
-        : buildMonthlyStatsCollection(posts),
-    [isUsingLiveFirestore, liveMonthlyStats, posts]
+    () => liveMonthlyStats,
+    [liveMonthlyStats]
   );
 
-  const latestMockSyncAt = useMemo(() => {
+  const latestSyncAt = useMemo(() => {
     const timestamps = pages
       .map((p) => p.lastSyncAt)
       .filter((t): t is string => Boolean(t))
@@ -334,6 +394,11 @@ export default function App() {
     setActiveMenu('posts');
   };
 
+  const retryCurrentPosts = () => {
+    const cursor = postsCursorStackRef.current[postsCursorIndexRef.current] ?? null;
+    void loadPostsFromFirestore(false, cursor);
+  };
+
   const handleSaveSettings = (next: SystemSettings) => {
     setSettings(next);
     if (!next.enableMemoryCache) {
@@ -342,123 +407,10 @@ export default function App() {
     }
   };
 
-  const handleUpdatePostAnalysis = (
-    postId: string,
-    updates: Pick<
-      Post,
-      | 'category'
-      | 'categoryId'
-      | 'aiSummary'
-      | 'keywords'
-      | 'analyzed'
-      | 'analysisStatus'
-      | 'updatedAt'
-    >
-  ) => {
-    const target = posts.find((p) => p.id === postId);
-    const nextPosts = posts.map((p) =>
-      p.id === postId ? { ...p, ...updates } : p
-    );
-    setPosts(nextPosts);
-    clearStatsMemoryCache();
-
-    if (canWriteFirestore && isUsingLiveFirestore && target) {
-      const nextDaily = buildDailyStatsCollection(nextPosts);
-      const nextMonthly = buildMonthlyStatsCollection(nextPosts);
-      setLiveDailyStats(nextDaily);
-      setLiveMonthlyStats(nextMonthly);
-
-      void upsertPostAnalysisBatch([
-        {
-          postId: target.postId,
-          categoryId: updates.categoryId,
-          aiSummary: updates.aiSummary,
-          keywords: updates.keywords,
-          analyzedAt: updates.updatedAt,
-        },
-      ]).then(() => upsertStatsBatch(nextDaily, nextMonthly));
-    }
-  };
-
-  /** Runs AI classification ONLY on unanalyzed posts (analyzed === false) */
-  const handleAnalyzePendingPosts = (): number => {
-    const pending = getPendingPostsForAnalysis(posts);
-    if (pending.length === 0) return 0;
-
-    const pendingIds = new Set(pending.map((p) => p.id));
-    const nowIso = new Date().toISOString();
-    const analysesToPersist: Array<{
-      postId: string;
-      categoryId: string;
-      aiSummary: string;
-      keywords: string[];
-      analyzedAt: string;
-    }> = [];
-
-    const nextPosts = posts.map((post) => {
-      if (!pendingIds.has(post.id)) return post;
-      const result = analyzeThaiPostContent(post.message);
-      const categoryId = CATEGORY_NAME_TO_ID[result.category] ?? 'cat-10';
-      analysesToPersist.push({
-        postId: post.postId,
-        categoryId,
-        aiSummary: result.summary,
-        keywords: result.keywords,
-        analyzedAt: nowIso,
-      });
-      return {
-        ...post,
-        category: result.category,
-        categoryId,
-        aiSummary: result.summary,
-        keywords: result.keywords,
-        analyzed: true,
-        analysisStatus: 'completed' as const,
-        updatedAt: nowIso,
-      };
-    });
-
-    setPosts(nextPosts);
-    clearStatsMemoryCache();
-
-    if (canWriteFirestore && isUsingLiveFirestore && analysesToPersist.length > 0) {
-      const nextDaily = buildDailyStatsCollection(nextPosts);
-      const nextMonthly = buildMonthlyStatsCollection(nextPosts);
-      setLiveDailyStats(nextDaily);
-      setLiveMonthlyStats(nextMonthly);
-
-      void upsertPostAnalysisBatch(analysesToPersist).then(() =>
-        upsertStatsBatch(nextDaily, nextMonthly)
-      );
-    }
-
-    return pending.length;
-  };
-
-  const handleSaveReport = (report: AnalysisReport) => {
-    setReportsHistory((prev) => [report, ...prev]);
-  };
-
-  const handleSeedFirestore = async () => {
-    const dStats = buildDailyStatsCollection(INITIAL_POSTS);
-    const mStats = buildMonthlyStatsCollection(INITIAL_POSTS);
-    const res = await seedAnalyticsDatasetToFirestore({
-      pages: INITIAL_FACEBOOK_PAGES,
-      categories: INITIAL_CATEGORIES,
-      posts: INITIAL_POSTS,
-      dailyStats: dStats,
-      monthlyStats: mStats,
-      syncLogs: INITIAL_SYNC_LOGS,
-    });
-    await loadFromFirestore(false);
-    return res;
-  };
-
   return (
     <div
       className="min-h-screen flex bg-[#F8FAFC] text-slate-900"
-      data-post-analyses-count={postAnalyses.length}
-      data-source-mode={isUsingLiveFirestore ? 'firebase_firestore' : 'mock_data'}
+      data-source-mode={isUsingLiveFirestore ? 'firebase_firestore' : 'unavailable'}
     >
       <Sidebar
         activeMenu={activeMenu}
@@ -479,6 +431,8 @@ export default function App() {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onNavigate={setActiveMenu}
           isUsingLiveFirestore={isUsingLiveFirestore}
+          isPostsLoading={isPostsLoading}
+          postsError={postsError}
         />
 
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1380px] w-full mx-auto">
@@ -492,6 +446,11 @@ export default function App() {
               onChangeFilters={setDashboardFilters}
               onResetFilters={() => setDashboardFilters(DEFAULT_DASHBOARD_FILTERS)}
               onOpenPostsWithFilter={handleOpenPostsWithFilter}
+              isStatsLoading={isStatsLoading}
+              statsError={statsError}
+              onRetryStats={retryDashboardStats}
+              statsStartDate={DEFAULT_DASHBOARD_FILTERS.startDate}
+              statsEndDate={DEFAULT_DASHBOARD_FILTERS.endDate}
             />
           )}
 
@@ -504,13 +463,13 @@ export default function App() {
               isPostsLoading={isPostsLoading}
               postsError={postsError}
               isUsingLiveFirestore={isUsingLiveFirestore}
-              isMockPreview={!firebaseConfigured}
-              onRetryPosts={() => {
-                void loadPostsFromFirestore(false);
-              }}
+              pageNumber={postsPageNumber}
+              hasMorePosts={hasMorePosts}
+              canGoPrevious={postsPageNumber > 1}
+              onNextPage={loadNextPostsPage}
+              onPreviousPage={loadPreviousPostsPage}
+              onRetryPosts={retryCurrentPosts}
               initialPostTypeFilter={postsInitialTypeFilter}
-              onUpdatePostAnalysis={handleUpdatePostAnalysis}
-              onAnalyzePendingPosts={handleAnalyzePendingPosts}
             />
           )}
 
@@ -519,7 +478,12 @@ export default function App() {
               posts={posts}
               pages={pages}
               categories={categories}
-              ollamaModel={settings.ollamaModel}
+              isAnalysisLoading={isAnalysisLoading}
+              analysisError={analysisError}
+              onRetryAnalyses={retryPostAnalyses}
+              isPostsLoading={isPostsLoading}
+              postsError={postsError}
+              onRetryPosts={retryCurrentPosts}
             />
           )}
 
@@ -528,7 +492,13 @@ export default function App() {
               posts={posts}
               pages={pages}
               reportsHistory={reportsHistory}
-              onSaveReport={handleSaveReport}
+              dailyStats={dailyStats}
+              monthlyStats={monthlyStats}
+              statsError={statsError}
+              isStatsLoading={isStatsLoading}
+              onRetryStats={retryDashboardStats}
+              statsStartDate={DEFAULT_DASHBOARD_FILTERS.startDate}
+              statsEndDate={DEFAULT_DASHBOARD_FILTERS.endDate}
             />
           )}
 
@@ -536,13 +506,9 @@ export default function App() {
             <SettingsView
               settings={settings}
               onSaveSettings={handleSaveSettings}
-              mockPostsCount={uniquePostCount}
-              mockLastSyncAt={latestMockSyncAt}
+              displayedPostsCount={uniquePostCount}
+              lastSyncAt={latestSyncAt}
               isUsingLiveFirestore={isUsingLiveFirestore}
-              onSeedFirestore={handleSeedFirestore}
-              onRefreshFirestore={() =>
-                loadFromFirestore(settings.enableMemoryCache)
-              }
             />
           )}
         </main>
