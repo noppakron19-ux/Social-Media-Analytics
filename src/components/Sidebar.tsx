@@ -2,7 +2,6 @@ import {
   BarChart3,
   FileSpreadsheet,
   FileText,
-  Facebook,
   LayoutDashboard,
   Settings,
   Tags,
@@ -16,7 +15,6 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   totalPostsCount: number;
-  totalPagesCount: number;
 }
 
 const NAV_ITEMS: Array<{
@@ -28,7 +26,6 @@ const NAV_ITEMS: Array<{
   { id: 'posts', label: 'โพสต์ทั้งหมด', icon: FileText },
   { id: 'topics', label: 'วิเคราะห์หัวข้อ', icon: Tags },
   { id: 'reports', label: 'รายงานสรุป', icon: FileSpreadsheet },
-  { id: 'pages', label: 'จัดการ Facebook Pages', icon: Facebook },
   { id: 'settings', label: 'ตั้งค่าระบบ', icon: Settings },
 ];
 
@@ -38,7 +35,6 @@ export default function Sidebar({
   mobileOpen,
   onCloseMobile,
   totalPostsCount,
-  totalPagesCount,
 }: SidebarProps) {
   const handleSelect = (menu: MenuSection) => {
     onSelectMenu(menu);
@@ -94,11 +90,6 @@ export default function Sidebar({
               {item.id === 'posts' && (
                 <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
                   {totalPostsCount}
-                </span>
-              )}
-              {item.id === 'pages' && (
-                <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
-                  {totalPagesCount}
                 </span>
               )}
             </button>

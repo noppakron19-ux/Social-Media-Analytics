@@ -3,7 +3,6 @@ export type MenuSection =
   | 'posts'
   | 'topics'
   | 'reports'
-  | 'pages'
   | 'settings';
 
 export type PostType =

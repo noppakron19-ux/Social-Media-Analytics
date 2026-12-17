@@ -37,7 +37,6 @@ interface SettingsViewProps {
   settings: SystemSettings;
   onSaveSettings: (next: SystemSettings) => void;
   mockPostsCount: number;
-  mockPagesCount: number;
   mockLastSyncAt: string | null;
   isUsingLiveFirestore: boolean;
   onSeedFirestore: () => Promise<{
@@ -76,7 +75,6 @@ export default function SettingsView({
   settings,
   onSaveSettings,
   mockPostsCount,
-  mockPagesCount,
   mockLastSyncAt,
   isUsingLiveFirestore,
   onSeedFirestore,
@@ -292,19 +290,6 @@ export default function SettingsView({
             </span>
             <span className="mt-1 block text-[11px] text-slate-500 tabular-nums">
               ข้อมูลที่แสดงบนหน้าจอตอนนี้: {formatNumber(mockPostsCount)} โพสต์
-            </span>
-          </div>
-
-          <div className="p-4 rounded-lg bg-slate-50 border border-slate-200">
-            <span className="text-xs text-slate-500 block">จำนวน Pages ที่เชื่อมต่อ</span>
-            <span className="mt-1 block text-sm font-semibold text-slate-900 tabular-nums">
-              {usage?.connectedPagesInFirestore !== null &&
-              usage?.connectedPagesInFirestore !== undefined
-                ? `${formatNumber(usage.connectedPagesInFirestore)} เพจ (Firestore)`
-                : 'ไม่สามารถตรวจสอบได้ (Firestore)'}
-            </span>
-            <span className="mt-1 block text-[11px] text-slate-500 tabular-nums">
-              ข้อมูลที่แสดงบนหน้าจอตอนนี้: {formatNumber(mockPagesCount)} เพจ
             </span>
           </div>
 

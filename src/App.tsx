@@ -5,7 +5,6 @@ import DashboardView from './components/DashboardView';
 import PostsView from './components/PostsView';
 import TopicsView from './components/TopicsView';
 import ReportsView from './components/ReportsView';
-import PagesView from './components/PagesView';
 import SettingsView from './components/SettingsView';
 import {
   INITIAL_CATEGORIES,
@@ -34,16 +33,13 @@ import { FirestorePostAnalysisDoc, FirestorePostDoc } from './types/firestore';
 import { hasFirebaseConfig, testFirestoreConnection } from './services/firebase';
 import {
   clearFirestoreMemoryCache,
-  deleteFacebookPageFromFirestore,
   fetchDailyStatsRange,
   fetchFacebookPages,
   fetchMonthlyStatsRange,
   fetchPostAnalyses,
   fetchPostsWithCursor,
   fetchSyncLogs,
-  recordSyncLogToFirestore,
   seedAnalyticsDatasetToFirestore,
-  upsertFacebookPage,
   upsertPostAnalysisBatch,
   upsertStatsBatch,
 } from './services/firestoreService';
@@ -439,52 +435,6 @@ export default function App() {
     return pending.length;
   };
 
-  const handleAddPage = (page: Omit<FacebookPage, 'id'>) => {
-    const newPage: FacebookPage = {
-      ...page,
-      id: isUsingLiveFirestore ? page.pageId : `pg-${Date.now()}`,
-    };
-    setPages((prev) => [newPage, ...prev]);
-    if (canWriteFirestore && isUsingLiveFirestore) {
-      void upsertFacebookPage(newPage);
-    }
-  };
-
-  const handleUpdatePage = (id: string, updates: Partial<FacebookPage>) => {
-    let updatedPage: FacebookPage | null = null;
-    setPages((prev) =>
-      prev.map((p) => {
-        if (p.id !== id) return p;
-        updatedPage = { ...p, ...updates };
-        return updatedPage;
-      })
-    );
-    if (canWriteFirestore && isUsingLiveFirestore && updatedPage) {
-      void upsertFacebookPage(updatedPage);
-    }
-  };
-
-  const handleDeletePage = (id: string) => {
-    const target = pages.find((p) => p.id === id);
-    setPages((prev) => prev.filter((p) => p.id !== id));
-    if (canWriteFirestore && isUsingLiveFirestore && target) {
-      void deleteFacebookPageFromFirestore(target.pageId);
-    }
-  };
-
-  const handleRecordSyncLog = (log: Omit<SyncLog, 'id'>) => {
-    setSyncLogs((prev) => [
-      {
-        ...log,
-        id: `sync-${Date.now()}`,
-      },
-      ...prev,
-    ]);
-    if (canWriteFirestore && isUsingLiveFirestore) {
-      void recordSyncLogToFirestore(log);
-    }
-  };
-
   const handleSaveReport = (report: AnalysisReport) => {
     setReportsHistory((prev) => [report, ...prev]);
   };
@@ -521,7 +471,6 @@ export default function App() {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         totalPostsCount={uniquePostCount}
-        totalPagesCount={pages.length}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -583,24 +532,11 @@ export default function App() {
             />
           )}
 
-          {activeMenu === 'pages' && (
-            <PagesView
-              pages={pages}
-              posts={posts}
-              syncLogs={syncLogs}
-              onAddPage={handleAddPage}
-              onUpdatePage={handleUpdatePage}
-              onDeletePage={handleDeletePage}
-              onRecordSyncLog={handleRecordSyncLog}
-            />
-          )}
-
           {activeMenu === 'settings' && (
             <SettingsView
               settings={settings}
               onSaveSettings={handleSaveSettings}
               mockPostsCount={uniquePostCount}
-              mockPagesCount={pages.length}
               mockLastSyncAt={latestMockSyncAt}
               isUsingLiveFirestore={isUsingLiveFirestore}
               onSeedFirestore={handleSeedFirestore}

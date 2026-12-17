@@ -28,10 +28,6 @@ const MENU_TITLES: Record<MenuSection, { title: string; subtitle: string }> = {
     title: 'รายงานสรุป',
     subtitle: 'สร้างรายงานรายวัน รายสัปดาห์ รายเดือน พร้อมส่งออกไฟล์ Excel และ PDF',
   },
-  pages: {
-    title: 'จัดการ Facebook Pages',
-    subtitle: 'กำหนดรายชื่อเพจที่ติดตาม ตรวจสอบสถานะการเชื่อมต่อ และเตรียมเชื่อม Meta Graph API',
-  },
   settings: {
     title: 'ตั้งค่าระบบและ Firebase BaaS',
     subtitle: 'จัดการ Cloud Firestore (Spark Plan), Caching และโครงสร้างเชื่อมต่อในอนาคต',
