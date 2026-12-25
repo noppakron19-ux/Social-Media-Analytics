@@ -1,5 +1,4 @@
 import {
-  CategoryName,
   DailyStat,
   MonthlyStat,
   Post,
@@ -197,13 +196,12 @@ export function sumPostTypeCountFromDailyStat(
 
 export function mergeCategorySummariesFromDailyStats(
   stats: DailyStat[]
-): Array<{ name: CategoryName; value: number }> {
-  const counts = new Map<CategoryName, number>();
+): Array<{ name: string; value: number }> {
+  const counts = new Map<string, number>();
   for (const s of stats) {
     for (const [cat, val] of Object.entries(s.categorySummary)) {
       if (!val) continue;
-      const key = cat as CategoryName;
-      counts.set(key, (counts.get(key) ?? 0) + val);
+      counts.set(cat, (counts.get(cat) ?? 0) + val);
     }
   }
   return Array.from(counts.entries()).map(([name, value]) => ({ name, value }));

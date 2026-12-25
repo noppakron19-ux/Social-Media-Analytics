@@ -7,5 +7,6 @@ coverage/
 .env*
 !.env.example
 scripts/.env
+/server/.env
 scripts/service-account*.json
 scripts/*service-account*.json

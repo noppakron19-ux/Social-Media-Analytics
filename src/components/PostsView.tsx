@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -17,13 +17,13 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import {
-  Category,
-  CategoryName,
+import type {
   FacebookPage,
   Post,
+  PostsCategoryOption,
   PostType,
 } from '../types/analytics';
+import type { PostsQueryParams } from '../types/api';
 import {
   AI_ANALYSIS_STATUS_META,
   deduplicatePostsByPostId,
@@ -36,16 +36,20 @@ import {
 interface PostsViewProps {
   posts: Post[];
   pages: FacebookPage[];
-  categories: Category[];
+  categories: PostsCategoryOption[];
+  isCategoriesLoading: boolean;
+  categoriesError: string | null;
+  onRetryCategories: () => void;
   isPostsLoading: boolean;
   postsError: string | null;
-  isUsingLiveFirestore: boolean;
+  isUsingLiveApi: boolean;
   pageNumber: number;
   hasMorePosts: boolean;
   canGoPrevious: boolean;
   onNextPage: () => void;
   onPreviousPage: () => void;
   onRetryPosts: () => void;
+  onFiltersChange: (filters: PostsQueryParams) => void;
   initialPostTypeFilter?: PostType | 'all';
 }
 
@@ -100,26 +104,29 @@ export default function PostsView({
   posts,
   pages,
   categories,
+  isCategoriesLoading,
+  categoriesError,
+  onRetryCategories,
   isPostsLoading,
   postsError,
-  isUsingLiveFirestore,
+  isUsingLiveApi,
   pageNumber,
   hasMorePosts,
   canGoPrevious,
   onNextPage,
   onPreviousPage,
   onRetryPosts,
+  onFiltersChange,
   initialPostTypeFilter = 'all',
 }: PostsViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<CategoryName | 'all'>(
-    'all'
-  );
+  const [selectedCategoryId, setSelectedCategoryId] = useState('all');
   const [selectedPostType, setSelectedPostType] = useState<PostType | 'all'>(
     initialPostTypeFilter
   );
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [isFilterPending, setIsFilterPending] = useState(false);
   const [sortOrder, setSortOrder] = useState<SortOrder>('newest');
   const [activePost, setActivePost] = useState<Post | null>(null);
 
@@ -128,42 +135,30 @@ export default function PostsView({
     [pages]
   );
 
-  const { uniquePosts, duplicateCount } = useMemo(
+  const { uniquePosts } = useMemo(
     () => deduplicatePostsByPostId(posts),
     [posts]
   );
 
-  const filteredPosts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+  useEffect(() => {
+    setIsFilterPending(true);
+    const filters: PostsQueryParams = {
+      ...(searchQuery.trim() ? { search: searchQuery.trim() } : {}),
+      ...(selectedCategoryId !== 'all' ? { categoryId: selectedCategoryId } : {}),
+      ...(selectedPostType !== 'all' ? { postType: selectedPostType } : {}),
+      ...(startDate ? { startDate } : {}),
+      ...(endDate ? { endDate } : {}),
+    };
+    const delay = searchQuery.trim() ? 300 : 0;
+    const timeout = window.setTimeout(() => {
+      setIsFilterPending(false);
+      onFiltersChange(filters);
+    }, delay);
+    return () => window.clearTimeout(timeout);
+  }, [searchQuery, selectedCategoryId, selectedPostType, startDate, endDate, onFiltersChange]);
 
-    const list = uniquePosts.filter((post) => {
-      const postDate = post.createdTime.slice(0, 10);
-      if (startDate && postDate < startDate) {
-        return false;
-      }
-      if (endDate && postDate > endDate) {
-        return false;
-      }
-      if (selectedCategory !== 'all' && post.category !== selectedCategory) {
-        return false;
-      }
-      if (selectedPostType !== 'all' && post.postType !== selectedPostType) {
-        return false;
-      }
-      if (q) {
-        const hay = [
-          post.message,
-          post.aiSummary,
-          post.postId,
-          pageNameMap.get(post.pageId) ?? '',
-          ...post.keywords,
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+  const filteredPosts = useMemo(() => {
+    const list = [...uniquePosts];
 
     list.sort((a, b) => {
       if (sortOrder === 'newest') {
@@ -182,33 +177,22 @@ export default function PostsView({
     });
 
     return list;
-  }, [
-    uniquePosts,
-    searchQuery,
-    selectedCategory,
-    selectedPostType,
-    startDate,
-    endDate,
-    sortOrder,
-    pageNameMap,
-  ]);
+  }, [uniquePosts, sortOrder]);
 
   const paginatedPosts = filteredPosts;
 
-  const handleFilterChange = (fn: () => void) => {
-    fn();
-  };
-
   return (
     <div className="space-y-5">
-      {isPostsLoading && (
+      {(isPostsLoading || isFilterPending) && (
         <div
           role="status"
           aria-live="polite"
           className="flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800"
         >
           <RefreshCw className="h-4 w-4 animate-spin shrink-0" />
-          กำลังโหลด Posts จาก Firestore (สูงสุด 50 รายการ)...
+          {isFilterPending && !isPostsLoading
+            ? 'กำลังใช้ตัวกรองกับ PostgreSQL API...'
+            : 'กำลังโหลด Posts จาก PostgreSQL API (สูงสุด 50 รายการ)...'}
         </div>
       )}
       {!isPostsLoading && postsError && (
@@ -219,14 +203,14 @@ export default function PostsView({
           <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
             <div>
               <p className="font-semibold">
-                ไม่สามารถโหลด Posts จาก Firestore ได้ จึงยังไม่แสดงข้อมูลโพสต์
+                ไม่สามารถโหลด Posts จาก Backend API ได้ จึงยังไม่แสดงข้อมูลโพสต์
               </p>
               <p className="mt-1 break-words text-xs text-amber-800">{postsError}</p>
             </div>
             <button
               type="button"
               onClick={onRetryPosts}
-              disabled={isPostsLoading}
+              disabled={isPostsLoading || isFilterPending}
               className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -235,12 +219,12 @@ export default function PostsView({
           </div>
         </div>
       )}
-      {!isPostsLoading && !postsError && isUsingLiveFirestore && (
+      {!isPostsLoading && !isFilterPending && !postsError && isUsingLiveApi && (
         <div
           role="status"
           className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
         >
-          โหลด Posts จาก Firestore แล้ว {posts.length} รายการ (จำกัดไม่เกิน 50 รายการ)
+              โหลด Posts จาก PostgreSQL API แล้ว {posts.length} รายการ (จำกัดไม่เกิน 50 รายการ)
         </div>
       )}
 
@@ -253,9 +237,7 @@ export default function PostsView({
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) =>
-                handleFilterChange(() => setSearchQuery(e.target.value))
-              }
+              onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="ค้นหาข้อความโพสต์ คำสำคัญ หรือ Post ID..."
               aria-label="ค้นหาข้อความโพสต์"
               className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
@@ -265,33 +247,32 @@ export default function PostsView({
           {/* Category Filter */}
           <div className="xl:col-span-3">
             <select
-              value={selectedCategory}
-              onChange={(e) =>
-                handleFilterChange(() =>
-                  setSelectedCategory(e.target.value as CategoryName | 'all')
-                )
-              }
+              value={selectedCategoryId}
+              onChange={(e) => setSelectedCategoryId(e.target.value)}
               aria-label="กรองตามหมวดหมู่"
               className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
             >
               <option value="all">ทุกหมวดหมู่</option>
               {categories.map((cat) => (
-                <option key={cat.id} value={cat.categoryName}>
+                <option key={cat.categoryId} value={cat.categoryId}>
                   {cat.categoryName}
                 </option>
               ))}
             </select>
+            {isCategoriesLoading && <p className="mt-1 text-[11px] text-slate-500">กำลังโหลดหมวดหมู่...</p>}
+            {!isCategoriesLoading && categoriesError && (
+              <div role="alert" className="mt-1 flex items-center justify-between gap-2 text-[11px] text-amber-800">
+                <span>โหลดหมวดหมู่ไม่สำเร็จ: {categoriesError}</span>
+                <button type="button" onClick={onRetryCategories} className="shrink-0 font-medium text-blue-700 hover:underline">ลองอีกครั้ง</button>
+              </div>
+            )}
           </div>
 
           {/* Post Type Filter */}
           <div className="xl:col-span-3">
             <select
               value={selectedPostType}
-              onChange={(e) =>
-                handleFilterChange(() =>
-                  setSelectedPostType(e.target.value as PostType | 'all')
-                )
-              }
+              onChange={(e) => setSelectedPostType(e.target.value as PostType | 'all')}
               aria-label="กรองตามประเภทโพสต์"
               className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
             >
@@ -309,7 +290,7 @@ export default function PostsView({
             <select
               value={sortOrder}
               onChange={(e) =>
-                handleFilterChange(() => setSortOrder(e.target.value as SortOrder))
+                setSortOrder(e.target.value as SortOrder)
               }
               aria-label="เรียงลำดับโพสต์"
               className="w-full h-10 px-2.5 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
@@ -337,7 +318,7 @@ export default function PostsView({
               value={startDate}
               max={endDate || undefined}
               onChange={(e) =>
-                handleFilterChange(() => setStartDate(e.target.value))
+                setStartDate(e.target.value)
               }
               className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 tabular-nums focus:outline-none focus:border-blue-600"
             />
@@ -355,7 +336,7 @@ export default function PostsView({
               value={endDate}
               min={startDate || undefined}
               onChange={(e) =>
-                handleFilterChange(() => setEndDate(e.target.value))
+                setEndDate(e.target.value)
               }
               className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 tabular-nums focus:outline-none focus:border-blue-600"
             />
@@ -367,20 +348,20 @@ export default function PostsView({
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pt-1 border-t border-slate-100">
           <div className="tabular-nums">
-            {isPostsLoading ? (
+            {isPostsLoading || isFilterPending ? (
               'กำลังโหลดข้อมูล Posts...'
             ) : postsError ? (
-              'ยังไม่สามารถระบุจำนวน Posts ใน Firestore ได้'
+              'ยังไม่สามารถระบุจำนวน Posts จาก Backend API ได้'
             ) : (
               <>
                 แสดง <strong className="text-slate-900">{filteredPosts.length}</strong>{' '}
-                จาก {uniquePosts.length} รายการที่โหลดจาก Firestore (ตรวจ Post ID ซ้ำ: ข้าม{' '}
-                {duplicateCount}) · ค้นหา/กรอง/เรียงในหน้าที่โหลดอยู่
+                จาก {uniquePosts.length} รายการในหน้าปัจจุบัน · ค้นหาและตัวกรองทำงานผ่าน API
+                {' '}· เรียงลำดับเฉพาะหน้าปัจจุบัน
               </>
             )}
           </div>
           {(searchQuery ||
-            selectedCategory !== 'all' ||
+            selectedCategoryId !== 'all' ||
             selectedPostType !== 'all' ||
             startDate ||
             endDate) && (
@@ -388,7 +369,7 @@ export default function PostsView({
               type="button"
               onClick={() => {
                 setSearchQuery('');
-                setSelectedCategory('all');
+                setSelectedCategoryId('all');
                 setSelectedPostType('all');
                 setStartDate('');
                 setEndDate('');
@@ -403,29 +384,31 @@ export default function PostsView({
 
       {/* Posts Table */}
       <section className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
-        {isPostsLoading ? (
+        {isPostsLoading || isFilterPending ? (
           <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
             <RefreshCw className="h-6 w-6 animate-spin text-blue-600" />
-            <p className="text-sm font-medium text-slate-700">กำลังโหลดรายการโพสต์...</p>
+            <p className="text-sm font-medium text-slate-700">
+              {isFilterPending ? 'กำลังใช้ตัวกรอง...' : 'กำลังโหลดรายการโพสต์...'}
+            </p>
           </div>
         ) : postsError ? (
           <div className="py-16 px-6 text-center space-y-2">
             <p className="text-base font-medium text-slate-800">
-              ยังแสดงรายการไม่ได้จนกว่าจะโหลดข้อมูล Firestore สำเร็จ
+              ยังแสดงรายการไม่ได้จนกว่าจะโหลดข้อมูลจาก Backend API สำเร็จ
             </p>
             <p className="text-sm text-slate-500">ใช้ปุ่มลองโหลดอีกครั้งด้านบนเพื่อส่งคำขอ Posts ใหม่</p>
           </div>
         ) : paginatedPosts.length === 0 ? (
           <div className="py-16 px-6 text-center space-y-2">
             <p className="text-base font-medium text-slate-800">
-              {isUsingLiveFirestore && posts.length === 0
-                ? 'Firestore ยังไม่มี Posts ให้แสดง'
+              {isUsingLiveApi && posts.length === 0
+                ? 'ไม่พบ Posts ใน PostgreSQL สำหรับเงื่อนไขนี้'
                 : 'ไม่พบโพสต์ที่ตรงกับเงื่อนไขการค้นหา'}
             </p>
             <p className="text-sm text-slate-500">
-              {isUsingLiveFirestore && posts.length === 0
-                ? 'โหลดข้อมูลสำเร็จแล้ว แต่ไม่พบเอกสารใน Collection posts'
-                : 'ลองเปลี่ยนคำค้นหา เลือกเพจอื่น หรือล้างตัวกรองประเภทโพสต์'}
+              {isUsingLiveApi && posts.length === 0
+                ? 'API โหลดสำเร็จแล้ว แต่ไม่มีโพสต์ที่ตรงกับตัวกรองปัจจุบัน'
+                : 'ลองเปลี่ยนคำค้นหา หรือล้างตัวกรองที่เลือก'}
             </p>
           </div>
         ) : (
@@ -462,14 +445,6 @@ export default function PostsView({
                       </p>
                       <div className="mt-1.5 text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span>{POST_TYPE_META[post.postType].label}</span>
-                        {post.mediaCount > 1 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="tabular-nums">
-                              {post.mediaCount} ไฟล์แนบ (นับ 1 โพสต์)
-                            </span>
-                          </>
-                        )}
                         <span aria-hidden="true">·</span>
                         <span className="font-mono text-[11px] text-slate-400">
                           ID: {post.postId}
@@ -533,16 +508,16 @@ export default function PostsView({
         {/* Pagination Footer */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-3.5 border-t border-slate-200 bg-slate-50/40 text-xs text-slate-600">
           <div className="tabular-nums">
-            {isPostsLoading
+            {isPostsLoading || isFilterPending
               ? 'กำลังโหลดรายการโพสต์...'
               : postsError
-                ? 'จำนวนหน้าไม่พร้อมใช้งาน เนื่องจากโหลด Firestore ไม่สำเร็จ'
+                ? 'จำนวนหน้าไม่พร้อมใช้งาน เนื่องจากโหลด Backend API ไม่สำเร็จ'
                 : `หน้า ${pageNumber} · ${filteredPosts.length} รายการในหน้าปัจจุบัน · Cursor Pagination / Limit ${PAGE_SIZE}`}
           </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={isPostsLoading || Boolean(postsError) || !canGoPrevious}
+              disabled={isPostsLoading || isFilterPending || Boolean(postsError) || !canGoPrevious}
               onClick={onPreviousPage}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -551,7 +526,7 @@ export default function PostsView({
             </button>
             <button
               type="button"
-              disabled={isPostsLoading || Boolean(postsError) || !hasMorePosts}
+              disabled={isPostsLoading || isFilterPending || Boolean(postsError) || !hasMorePosts}
               onClick={onNextPage}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -635,7 +610,9 @@ export default function PostsView({
                 <div>
                   <span className="block text-xs text-slate-500">การนับจำนวน</span>
                   <span className="font-medium text-slate-900 tabular-nums">
-                    นับเป็น 1 โพสต์ ({activePost.mediaCount} ไฟล์แนบ)
+                    {activePost.mediaCount > 0
+                      ? 'มี URL สื่อประกอบ (API ไม่ได้ระบุจำนวนไฟล์แนบจริง)'
+                      : 'ไม่มี URL สื่อประกอบ'}
                   </span>
                 </div>
               </div>

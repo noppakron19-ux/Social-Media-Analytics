@@ -288,7 +288,7 @@ export default function DashboardView({
 
   // Pie Chart: Category share (uses daily_stats categorySummary when viewing all pages & all types)
   const categoryPieData = useMemo(() => {
-    const colorMap = new Map(categories.map((c) => [c.categoryName, c.color]));
+    const colorMap = new Map<string, string>(categories.map((c) => [c.categoryName, c.color]));
 
     if (isAllPages && filters.postType === 'all') {
       const merged = mergeCategorySummariesFromDailyStats(scopedDailyStats);

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Download,
   FileSpreadsheet,
@@ -23,6 +23,8 @@ import {
   exportReportToExcel,
   exportReportToHtmlSnapshot,
 } from '../services/exportService';
+import { getWeeklyDateWindow } from '../services/dateOnly';
+import type { ReportType, ReportsQueryParams } from '../types/api';
 
 interface ReportsViewProps {
   posts: Post[];
@@ -35,6 +37,7 @@ interface ReportsViewProps {
   onRetryStats: () => void;
   statsStartDate: string;
   statsEndDate: string;
+  onPreviewQueryChange: (query: ReportsQueryParams) => void;
 }
 
 type ReportTab = 'daily' | 'weekly' | 'monthly';
@@ -57,6 +60,7 @@ export default function ReportsView({
   onRetryStats,
   statsStartDate,
   statsEndDate,
+  onPreviewQueryChange,
 }: ReportsViewProps) {
   const [reportType, setReportType] = useState<ReportTab>('weekly');
   const [dailyDate, setDailyDate] = useState<string>(todayDate());
@@ -77,13 +81,7 @@ export default function ReportsView({
       return { startDate: dailyDate, endDate: dailyDate };
     }
     if (reportType === 'weekly') {
-      const end = new Date(`${weeklyEndDate}T00:00:00`);
-      const start = new Date(end);
-      start.setDate(end.getDate() - 6);
-      return {
-        startDate: start.toISOString().slice(0, 10),
-        endDate: weeklyEndDate,
-      };
+      return getWeeklyDateWindow(weeklyEndDate);
     }
     // monthly
     const [yStr, mStr] = monthlyMonth.split('-');
@@ -95,6 +93,14 @@ export default function ReportsView({
       endDate: `${monthlyMonth}-${String(lastDay).padStart(2, '0')}`,
     };
   }, [reportType, dailyDate, weeklyEndDate, monthlyMonth]);
+
+  useEffect(() => {
+    onPreviewQueryChange({
+      reportType: reportType as ReportType,
+      startDate: dateWindow.startDate,
+      endDate: dateWindow.endDate,
+    });
+  }, [dateWindow, onPreviewQueryChange, reportType]);
 
   const scopedPosts = useMemo(() => {
     return uniquePosts

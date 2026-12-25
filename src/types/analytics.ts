@@ -51,12 +51,12 @@ export interface FacebookPage {
 
 export interface Post {
   id: string;
-  /** Unique Facebook Post ID used as Firestore Document ID for strict 1 Post ID = 1 Post deduplication */
+  /** External Facebook Post ID used to identify and deduplicate the post in the UI. */
   postId: string;
   pageId: string;
   message: string;
   postType: PostType;
-  /** Number of attached photos/videos in this single post (still counts as 1 post) */
+  /** Media count supplied by the active data source; Posts API currently reports URL presence (0 or 1). */
   mediaCount: number;
   /** URL only — never store binary media blobs in Firestore or Firebase Storage */
   imageUrl?: string;
@@ -90,20 +90,37 @@ export interface Category {
   color: string;
 }
 
+/** Category option for the PostgreSQL-backed Posts page. `id` is presentation-only; `categoryId` is the database UUID. */
+export interface PostsCategoryOption {
+  id: string;
+  categoryId: string;
+  categoryName: string;
+  description: string;
+  color: string;
+}
+
 export interface DailyStat {
   pageId: string;
-  date: string; // YYYY-MM-DD (Firestore document ID)
+  date: string; // YYYY-MM-DD in the source system's reporting timezone
   totalPosts: number;
   postTypeSummary: Record<PostType, number>;
-  categorySummary: Partial<Record<CategoryName, number>>;
+  categorySummary: Record<string, number>;
+  outsideOfficePosts?: number;
+  weekendPosts?: number;
+  holidayPosts?: number;
+  normalWorkdayPosts?: number;
 }
 
 export interface MonthlyStat {
   pageId: string;
-  month: string; // YYYY-MM (Firestore document ID)
+  month: string; // YYYY-MM in the source system's reporting timezone
   totalPosts: number;
   postTypeSummary: Record<PostType, number>;
-  categorySummary: Partial<Record<CategoryName, number>>;
+  categorySummary: Record<string, number>;
+  outsideOfficePosts?: number;
+  weekendPosts?: number;
+  holidayPosts?: number;
+  normalWorkdayPosts?: number;
 }
 
 export interface SyncLog {
