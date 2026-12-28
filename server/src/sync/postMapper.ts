@@ -55,6 +55,18 @@ export interface PostMappingBatchResult {
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const TIMEZONE_TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})$/i;
 const MAX_POSTGRES_INTEGER = 2_147_483_647;
+const FORBIDDEN_URL_QUERY_KEYS = new Set([
+  'access_token',
+  'authorization',
+  'client_secret',
+  'appsecret_proof',
+  'password',
+  'secret',
+  'api_key',
+  'key',
+  'oauth_token',
+  'signature',
+].map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, '')));
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -95,11 +107,15 @@ function reliableText(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
-function reliableHttpsUrl(value: unknown): string | null {
+export function normalizeOptionalHttpsUrl(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:' || !url.hostname || url.username || url.password) return null;
+    for (const key of url.searchParams.keys()) {
+      const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (FORBIDDEN_URL_QUERY_KEYS.has(normalizedKey)) return null;
+    }
     return url.toString();
   } catch {
     return null;
@@ -126,7 +142,7 @@ function getAttachments(post: MetaPostDto): Record<string, unknown>[] {
 function getImageFromAttachment(attachment: Record<string, unknown>): string | null {
   const media = isRecord(attachment.media) ? attachment.media : null;
   const image = media && isRecord(media.image) ? media.image : null;
-  const mainImage = reliableHttpsUrl(image?.src);
+  const mainImage = normalizeOptionalHttpsUrl(image?.src);
   if (mainImage) return mainImage;
 
   const subattachments = isRecord(attachment.subattachments) && Array.isArray(attachment.subattachments.data)
@@ -135,14 +151,14 @@ function getImageFromAttachment(attachment: Record<string, unknown>): string | n
   for (const item of subattachments) {
     const itemMedia = isRecord(item.media) ? item.media : null;
     const itemImage = itemMedia && isRecord(itemMedia.image) ? itemMedia.image : null;
-    const url = reliableHttpsUrl(itemImage?.src);
+    const url = normalizeOptionalHttpsUrl(itemImage?.src);
     if (url) return url;
   }
   return null;
 }
 
 function normalizeMediaUrl(post: MetaPostDto, attachments: Record<string, unknown>[]): string | null {
-  const fullPicture = reliableHttpsUrl(post.full_picture);
+  const fullPicture = normalizeOptionalHttpsUrl(post.full_picture);
   if (fullPicture) return fullPicture;
   for (const attachment of attachments) {
     const url = getImageFromAttachment(attachment);
@@ -192,7 +208,7 @@ export function mapMetaPost(post: MetaPostDto, pageId: string): PostIngestionInp
     message: reliableText(post.message),
     created_time: createdTime,
     post_type: classifyPostType(post),
-    permalink_url: reliableHttpsUrl(post.permalink_url),
+    permalink_url: normalizeOptionalHttpsUrl(post.permalink_url),
     media_url: normalizeMediaUrl(post, attachments),
     like_count: summaryCount(post.likes),
     share_count: sharesCount(post.shares),
@@ -200,22 +216,40 @@ export function mapMetaPost(post: MetaPostDto, pageId: string): PostIngestionInp
   };
 }
 
+function deduplicableFacebookPostId(post: unknown): string | null {
+  if (typeof post !== 'object' || post === null) return null;
+  const id = (post as MetaPostDto).id;
+  return typeof id === 'string' && id.trim() && id === id.trim() && id.length <= 150 ? id : null;
+}
+
 export function mapMetaPosts(posts: readonly MetaPostDto[], pageId: string): PostMappingBatchResult {
   const byId = new Map<string, PostIngestionInput>();
-  const failures: PostMappingBatchResult['failures'] = [];
+  const pendingFailures: Array<{ index: number; code: PostMappingErrorCode; dedupeKey: string | null }> = [];
   let duplicateCount = 0;
 
   posts.forEach((post, index) => {
+    const dedupeKey = deduplicableFacebookPostId(post);
     try {
       const mapped = mapMetaPost(post, pageId);
       if (byId.has(mapped.facebook_post_id)) duplicateCount += 1;
-      // Matches the legacy Map behavior: the latest occurrence wins for a duplicate ID.
+      // Matches the legacy Map behavior: the latest valid occurrence wins for a duplicate ID.
       byId.set(mapped.facebook_post_id, mapped);
     } catch (error) {
-      if (error instanceof PostMappingError) failures.push({ index, code: error.code });
-      else failures.push({ index, code: 'INVALID_FACEBOOK_POST_ID' });
+      const code = error instanceof PostMappingError ? error.code : 'INVALID_FACEBOOK_POST_ID';
+      pendingFailures.push({ index, code, dedupeKey });
     }
   });
+
+  const failures: PostMappingBatchResult['failures'] = [];
+  const failedIds = new Set<string>();
+  for (const failure of pendingFailures) {
+    if (failure.dedupeKey !== null) {
+      // A valid occurrence wins over invalid duplicates of the same ID.
+      if (byId.has(failure.dedupeKey) || failedIds.has(failure.dedupeKey)) continue;
+      failedIds.add(failure.dedupeKey);
+    }
+    failures.push({ index: failure.index, code: failure.code });
+  }
 
   return {
     posts: [...byId.values()],

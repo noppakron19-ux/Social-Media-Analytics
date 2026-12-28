@@ -93,6 +93,25 @@ const DEFAULT_COUNTS = {
   invalid_sync_logs: 0,
 };
 
+const NOT_CHECKED_CHECKPOINT = {
+  status: 'not-checked',
+  schemaValid: null,
+  formatVersionMatches: null,
+  pageMatches: null,
+  graphApiVersionMatches: null,
+  syncRunIdValid: null,
+  pageOrdinalValid: null,
+  continuationValid: null,
+  credentialsAbsent: null,
+  syncRunId: null,
+  reasonCode: null,
+};
+
+const ABSENT_CHECKPOINT = {
+  ...NOT_CHECKED_CHECKPOINT,
+  status: 'absent',
+};
+
 function errorWithCode(code, message = 'private diagnostic detail must not be printed') {
   const error = new Error(message);
   error.code = code;
@@ -172,8 +191,15 @@ function makeHarness(options = {}) {
       if (statement.startsWith('SELECT count(*) AS invalid_sync_logs')) {
         return { rows: [{ invalid_sync_logs: options.counts?.invalid_sync_logs ?? DEFAULT_COUNTS.invalid_sync_logs }], rowCount: 1 };
       }
-      if (statement.startsWith("SELECT status, count(*) AS count FROM public.sync_logs WHERE status IN ('running', 'partial')")) {
-        const rows = options.syncStateRows ?? [];
+      if (statement.startsWith("SELECT count(*) FILTER (WHERE status = 'running') AS running_count")) {
+        const row = options.syncCounts ?? {
+          running_count: options.runningCount ?? 0,
+          failed_count: options.failedCount ?? 0,
+        };
+        return { rows: [row], rowCount: 1 };
+      }
+      if (statement.startsWith('SELECT id, page_id, status, fetched_count, inserted_count, updated_count, failed_count, started_at, completed_at FROM public.sync_logs WHERE status = \'partial\'')) {
+        const rows = options.partialRows ?? [];
         return { rows, rowCount: rows.length };
       }
       throw new Error(`Unexpected test SQL: ${statement}`);
@@ -208,9 +234,12 @@ function makeHarness(options = {}) {
   };
 }
 
-async function run(options = {}, trackedPageId = TARGET_PAGE) {
+async function run(options = {}, trackedPageId = TARGET_PAGE, readiness = {}) {
   const harness = makeHarness(options);
-  const exitCode = await runReadOnlyVerification(harness.pool, trackedPageId, harness.writeLine);
+  const exitCode = await runReadOnlyVerification(harness.pool, trackedPageId, harness.writeLine, {
+    expectedGraphApiVersion: readiness.expectedGraphApiVersion ?? 'v27.0',
+    inspectCheckpoint: readiness.inspectCheckpoint ?? (async () => readiness.checkpoint ?? ABSENT_CHECKPOINT),
+  });
   return { harness, exitCode, result: harness.json() };
 }
 
@@ -447,10 +476,18 @@ test('data integrity failures are reported as aggregate counts only', async () =
 
 test('existing running and partial Sync Logs require review', async () => {
   const { exitCode, result } = await run({
-    syncStateRows: [
-      { status: 'running', count: 2 },
-      { status: 'partial', count: '1' },
-    ],
+    runningCount: 2,
+    partialRows: [{
+      id: '11111111-1111-4111-8111-111111111111',
+      page_id: PAGE_UUID,
+      status: 'partial',
+      fetched_count: 1,
+      inserted_count: 1,
+      updated_count: 0,
+      failed_count: 0,
+      started_at: '2026-12-28T01:58:49.125Z',
+      completed_at: '2026-12-28T01:58:50.252Z',
+    }],
   });
   assert.equal(exitCode, 2);
   assert.equal(result.status, 'incomplete');

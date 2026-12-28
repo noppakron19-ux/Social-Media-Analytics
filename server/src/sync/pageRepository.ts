@@ -1,5 +1,3 @@
-import { pool } from '../db/pool.js';
-
 const PAGE_ID_PATTERN = /^\d+$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -8,22 +6,33 @@ export interface ResolvedFacebookPage {
   externalPageId: string;
 }
 
+export interface PageRepositoryClient {
+  query<Row = Record<string, unknown>>(text: string, values?: unknown[]): Promise<{ rows: Row[]; rowCount: number | null }>;
+}
+
 export type PageResolutionErrorCode = 'INVALID_EXTERNAL_PAGE_ID' | 'PAGE_NOT_FOUND' | 'PAGE_INACTIVE' | 'INVALID_PAGE_RECORD';
 
 export class PageResolutionError extends Error {
-  constructor(readonly code: PageResolutionErrorCode) {
+  readonly code: PageResolutionErrorCode;
+
+  constructor(code: PageResolutionErrorCode) {
     super(code);
+    this.code = code;
     this.name = 'PageResolutionError';
   }
 }
 
 /** Resolves one supplied external Page ID using a read-only parameterized query. */
-export async function resolveFacebookPage(externalPageId: string): Promise<ResolvedFacebookPage> {
+export async function resolveFacebookPage(
+  externalPageId: string,
+  client?: PageRepositoryClient
+): Promise<ResolvedFacebookPage> {
   if (!PAGE_ID_PATTERN.test(externalPageId)) {
     throw new PageResolutionError('INVALID_EXTERNAL_PAGE_ID');
   }
 
-  const result = await pool.query<{
+  const database = client ?? (await import('../db/pool.js')).pool;
+  const result = await database.query<{
     id: string;
     external_page_id: string;
     is_active: boolean;

@@ -137,6 +137,84 @@ test('deduplicates Facebook Post IDs and keeps the latest occurrence', () => {
   assert.equal(result.posts[0].message, 'รุ่นล่าสุด');
 });
 
+test('counts duplicate invalid Facebook Post IDs once at the first failing occurrence', () => {
+  const invalid = { ...validPost, created_time: 'not-a-timestamp' };
+  const result = mapMetaPosts([invalid, { ...invalid, message: 'second invalid occurrence' }], pageUuid);
+  assert.equal(result.posts.length, 0);
+  assert.equal(result.duplicateCount, 0);
+  assert.equal(result.failedCount, 1);
+  assert.deepEqual(result.failures, [{ index: 0, code: 'INVALID_CREATED_TIME' }]);
+});
+
+test('lets a valid occurrence win over invalid duplicates of the same Facebook Post ID', () => {
+  const invalid = { ...validPost, created_time: 'not-a-timestamp' };
+  const first = { ...validPost, message: 'valid-first' };
+  const last = { ...validPost, message: 'valid-last' };
+
+  const invalidThenValid = mapMetaPosts([invalid, first], pageUuid);
+  assert.equal(invalidThenValid.posts.length, 1);
+  assert.equal(invalidThenValid.posts[0].message, 'valid-first');
+  assert.equal(invalidThenValid.failedCount, 0);
+  assert.deepEqual(invalidThenValid.failures, []);
+
+  const validThenInvalid = mapMetaPosts([first, invalid], pageUuid);
+  assert.equal(validThenInvalid.posts.length, 1);
+  assert.equal(validThenInvalid.posts[0].message, 'valid-first');
+  assert.equal(validThenInvalid.failedCount, 0);
+  assert.deepEqual(validThenInvalid.failures, []);
+
+  const mixedWithValidDuplicate = mapMetaPosts([invalid, first, { ...invalid, message: 'invalid-middle' }, last], pageUuid);
+  assert.equal(mixedWithValidDuplicate.posts.length, 1);
+  assert.equal(mixedWithValidDuplicate.posts[0].message, 'valid-last');
+  assert.equal(mixedWithValidDuplicate.duplicateCount, 1);
+  assert.equal(mixedWithValidDuplicate.failedCount, 0);
+  assert.deepEqual(mixedWithValidDuplicate.failures, []);
+});
+
+test('does not deduplicate failures whose Facebook Post ID is missing or malformed', () => {
+  const result = mapMetaPosts([
+    { ...validPost, id: undefined },
+    { ...validPost, id: undefined },
+    { ...validPost, id: '' },
+    { ...validPost, id: '  spaced  ' },
+    { ...validPost, id: 123 },
+  ], pageUuid);
+  assert.equal(result.posts.length, 0);
+  assert.equal(result.failedCount, 5);
+  assert.deepEqual(result.failures, [
+    { index: 0, code: 'INVALID_FACEBOOK_POST_ID' },
+    { index: 1, code: 'INVALID_FACEBOOK_POST_ID' },
+    { index: 2, code: 'INVALID_FACEBOOK_POST_ID' },
+    { index: 3, code: 'INVALID_FACEBOOK_POST_ID' },
+    { index: 4, code: 'INVALID_FACEBOOK_POST_ID' },
+  ]);
+});
+
+test('rejects userinfo and credential-like query keys in mapper URLs while keeping valid HTTPS URLs', () => {
+  const valid = mapMetaPost({
+    ...validPost,
+    permalink_url: 'https://www.facebook.com/example/posts/900000000000001?ref=feed',
+    full_picture: 'https://scontent.example.test/image.jpg?stp=c1&oh=abc',
+  }, pageUuid);
+  assert.equal(valid.permalink_url, 'https://www.facebook.com/example/posts/900000000000001?ref=feed');
+  assert.equal(valid.media_url, 'https://scontent.example.test/image.jpg?stp=c1&oh=abc');
+
+  for (const permalink of [
+    'https://user:pass@www.facebook.com/example/posts/900000000000001',
+    'https://www.facebook.com/example/posts/900000000000001?access_token=fixture',
+    'https://www.facebook.com/example/posts/900000000000001?Access-Token=fixture',
+    'https://www.facebook.com/example/posts/900000000000001?client_secret=fixture',
+  ]) {
+    const mapped = mapMetaPost({
+      ...validPost,
+      permalink_url: permalink,
+      full_picture: 'https://scontent.example.test/image.jpg?appsecret_proof=fixture',
+    }, pageUuid);
+    assert.equal(mapped.permalink_url, null);
+    assert.equal(mapped.media_url, null);
+  }
+});
+
 test('invalid optional values normalize to NULL while valid fields survive', () => {
   const mapped = mapMetaPost({
     ...validPost,

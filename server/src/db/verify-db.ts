@@ -1,5 +1,13 @@
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import {
+  createNotCheckedCheckpointSnapshot,
+  createUnavailableSyncLogSnapshot,
+  evaluateSyncReadiness,
+  type CheckpointSnapshot,
+  type SyncLogSnapshot,
+} from '../sync/syncReadiness.js';
+import { readSyncLogSnapshot } from '../sync/syncLogSnapshot.js';
 
 interface QueryResult<Row = Record<string, unknown>> {
   rows: Row[];
@@ -17,6 +25,11 @@ export interface VerificationPool {
 }
 
 export type VerificationOutput = (line: string) => void;
+
+export interface VerificationReadinessOptions {
+  expectedGraphApiVersion: string;
+  inspectCheckpoint(): Promise<CheckpointSnapshot>;
+}
 
 export const EXPECTED_DATABASE = 'social_analytics';
 export const EXPECTED_SCHEMA = 'public';
@@ -75,6 +88,7 @@ type VerificationStage =
   | 'query.data-integrity.negative-engagement'
   | 'query.data-integrity.invalid-sync-logs'
   | 'query.sync-state'
+  | 'readiness.checkpoint'
   | 'transaction.rollback'
   | 'client.release'
   | 'pool.end';
@@ -230,28 +244,6 @@ function findUnexpectedTriggers(rows: readonly Record<string, unknown>[]): strin
   return [...found].sort().slice(0, 20);
 }
 
-function parseSyncState(rows: readonly Record<string, unknown>[]): {
-  runningLogs: number | null;
-  partialLogs: number | null;
-  malformed: boolean;
-} {
-  let runningLogs = 0;
-  let partialLogs = 0;
-  let malformed = false;
-  for (const row of rows) {
-    const status = safeText(row.status)?.toLowerCase() ?? null;
-    const count = safeNonNegativeCount(row.count);
-    if (count === null) {
-      malformed = true;
-      continue;
-    }
-    if (status === 'running') runningLogs += count;
-    else if (status === 'partial') partialLogs += count;
-    else malformed = true;
-  }
-  return { runningLogs, partialLogs, malformed };
-}
-
 function nonNegativeCountFromRow(row: Record<string, unknown> | undefined, key: string): number | null {
   if (!row) return null;
   return safeNonNegativeCount(row[key]);
@@ -261,8 +253,10 @@ function nonNegativeCountFromRow(row: Record<string, unknown> | undefined, key: 
 export async function runReadOnlyVerification(
   pool: VerificationPool,
   trackedPageId: string,
-  writeLine: VerificationOutput = (line) => console.info(line)
+  writeLine: VerificationOutput = (line) => console.info(line),
+  readinessOptions?: VerificationReadinessOptions
 ): Promise<number> {
+  const configuredPageMatches = trackedPageId === EXPECTED_EXTERNAL_PAGE_ID;
   let client: VerificationClient | undefined;
   let beginAttempted = false;
   let primaryFailure: SafeFailure | undefined;
@@ -284,7 +278,8 @@ export async function runReadOnlyVerification(
   let orphanAnalysisCount: number | null = null;
   let negativeEngagementCount: number | null = null;
   let invalidSyncLogsCount: number | null = null;
-  let syncStateRows: Record<string, unknown>[] | null = null;
+  let syncLogSnapshot: SyncLogSnapshot | null = null;
+  let checkpointSnapshot: CheckpointSnapshot = createNotCheckedCheckpointSnapshot();
 
   let stage: VerificationStage = 'pool.connect';
   try {
@@ -465,16 +460,25 @@ export async function runReadOnlyVerification(
       );
     }
 
-    if (tableHasColumns('sync_logs', ['status'])) {
+    const targetPageReadyForReadiness = configuredPageMatches &&
+      targetPageRows !== null &&
+      targetPageRows.length === 1 &&
+      targetPageRows[0]?.external_page_id === EXPECTED_EXTERNAL_PAGE_ID &&
+      targetPageRows[0]?.id === EXPECTED_INTERNAL_PAGE_UUID &&
+      targetPageRows[0]?.is_active === true;
+    const syncLogReadinessColumns = [
+      'id', 'page_id', 'status', 'fetched_count', 'inserted_count',
+      'updated_count', 'failed_count', 'started_at', 'completed_at',
+    ] as const;
+    if (
+      readinessOptions &&
+      targetPageReadyForReadiness &&
+      tableHasColumns('sync_logs', syncLogReadinessColumns)
+    ) {
       stage = 'query.sync-state';
-      const syncStateResult = await client.query<Record<string, unknown>>(
-        `SELECT status, count(*) AS count
-         FROM public.sync_logs
-         WHERE status IN ('running', 'partial')
-         GROUP BY status
-         ORDER BY status;`
-      );
-      syncStateRows = syncStateResult.rows;
+      syncLogSnapshot = await readSyncLogSnapshot(client, EXPECTED_INTERNAL_PAGE_UUID);
+      stage = 'readiness.checkpoint';
+      checkpointSnapshot = await readinessOptions.inspectCheckpoint();
     }
   } catch (error) {
     primaryFailure = { stage, errorCode: safeErrorCode(error) };
@@ -536,7 +540,6 @@ export async function runReadOnlyVerification(
   const serverVersion = safeText(identityRow?.server_version, 200);
   const identityVerified = currentDatabase === EXPECTED_DATABASE && currentSchema === EXPECTED_SCHEMA;
 
-  const configuredPageMatches = trackedPageId === EXPECTED_EXTERNAL_PAGE_ID;
   const targetPageCheck = (() => {
     if (targetPageRows === null) {
       return {
@@ -604,24 +607,15 @@ export async function runReadOnlyVerification(
   ];
   const integrityVerified = integrityFields.every((count) => count === 0);
 
-  let syncState: {
-    runningLogs: number | null;
-    partialLogs: number | null;
-    state: 'clear' | 'review-required' | 'not-checked';
-    status: 'verified' | 'incomplete' | 'not-checked';
-  };
-  if (syncStateRows === null) {
-    syncState = { runningLogs: null, partialLogs: null, state: 'not-checked', status: 'not-checked' };
-  } else {
-    const parsed = parseSyncState(syncStateRows);
-    const clear = !parsed.malformed && parsed.runningLogs === 0 && parsed.partialLogs === 0;
-    syncState = {
-      runningLogs: parsed.runningLogs,
-      partialLogs: parsed.partialLogs,
-      state: parsed.malformed ? 'not-checked' : clear ? 'clear' : 'review-required',
-      status: clear ? 'verified' : 'incomplete',
-    };
-  }
+  const syncState = evaluateSyncReadiness({
+    target: {
+      externalPageId: EXPECTED_EXTERNAL_PAGE_ID,
+      internalPageId: EXPECTED_INTERNAL_PAGE_UUID,
+    },
+    expectedGraphApiVersion: readinessOptions?.expectedGraphApiVersion ?? '',
+    syncLogs: syncLogSnapshot ?? createUnavailableSyncLogSnapshot(),
+    checkpoint: checkpointSnapshot,
+  });
 
   const categoriesCheck = {
     count: categoryCount,
@@ -697,9 +691,20 @@ async function main(): Promise<void> {
   let stage: 'configuration.load' | 'pool.initialize' = 'configuration.load';
   try {
     const { env } = await import('../config/env.js');
+    const { loadSyncConfig } = await import('../sync/syncConfig.js');
+    const { inspectCheckpointSnapshot } = await import('../sync/checkpointInspection.js');
+    const readinessConfig = loadSyncConfig();
     stage = 'pool.initialize';
     const { pool } = await import('./pool.js');
-    process.exitCode = await runReadOnlyVerification(pool, env.trackedFacebookPageId);
+    process.exitCode = await runReadOnlyVerification(
+      pool,
+      env.trackedFacebookPageId,
+      undefined,
+      {
+        expectedGraphApiVersion: readinessConfig.graphApiVersion,
+        inspectCheckpoint: () => inspectCheckpointSnapshot(readinessConfig),
+      }
+    );
   } catch (error) {
     writeSafeStartupFailure(stage, error);
     process.exitCode = 1;

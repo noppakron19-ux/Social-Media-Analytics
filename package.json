@@ -14,8 +14,10 @@
     "server:start": "tsx server/src/index.ts",
     "server:sync-postgres": "tsx server/src/sync/runSync.ts",
     "server:exchange-meta-token": "tsx server/src/meta/runTokenExchange.ts",
+    "server:acquire-meta-page-token": "tsx server/src/meta/runPageTokenAcquisition.ts",
     "server:probe-meta-readonly": "tsx server/src/meta/runReadOnlyProbe.ts",
     "server:verify-db": "tsx server/src/db/verify-db.ts",
+    "server:probe-db-readonly": "tsx server/src/db/probe-readonly.ts",
     "server:typecheck": "tsc --noEmit -p server/tsconfig.json"
   },
   "dependencies": {
@@ -27,6 +29,7 @@
     "firebase": "^13.5.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
+    "node-cron": "4.6.2",
     "pg": "^8.23.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

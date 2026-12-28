@@ -108,7 +108,8 @@ function validateContinuationUrl(raw: unknown, config: SyncConfig): string {
   return url.toString();
 }
 
-function validateCheckpoint(value: unknown, config: SyncConfig): SyncCheckpoint {
+/** Pure validation: performs no filesystem or other side effects. */
+export function validateCheckpoint(value: unknown, config: SyncConfig): SyncCheckpoint {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new CheckpointStoreError('INVALID_CHECKPOINT_STRUCTURE');
   }

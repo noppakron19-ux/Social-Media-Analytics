@@ -1,4 +1,4 @@
-import type { PostIngestionInput, IngestedPostType } from './postMapper.js';
+import { normalizeOptionalHttpsUrl, type IngestedPostType, type PostIngestionInput } from './postMapper.ts';
 
 const MAX_BATCH_SIZE = 100;
 const MAX_INTEGER = 2_147_483_647;
@@ -80,8 +80,8 @@ function normalizePost(post: PostIngestionInput): NormalizedPost | null {
     message: optionalString(post.message),
     created_time: new Date(Date.parse(post.created_time)).toISOString(),
     post_type: postType,
-    permalink_url: optionalString(post.permalink_url),
-    media_url: optionalString(post.media_url),
+    permalink_url: normalizeOptionalHttpsUrl(post.permalink_url),
+    media_url: normalizeOptionalHttpsUrl(post.media_url),
     like_count: optionalCount(post.like_count),
     share_count: optionalCount(post.share_count),
     comment_count: optionalCount(post.comment_count),

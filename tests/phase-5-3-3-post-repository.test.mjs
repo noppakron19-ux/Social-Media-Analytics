@@ -168,6 +168,85 @@ test('normalizes invalid optional values to NULL and preserves stored values', a
   assert.equal(db.state.get(original.facebook_post_id).post_type, original.post_type);
 });
 
+test('normalizes malformed, non-HTTPS, userinfo, and credential-key URLs to NULL on insert', async () => {
+  const invalidCases = [
+    { permalink_url: 'javascript:alert(1)', media_url: 'not a URL' },
+    { permalink_url: 'http://www.facebook.com/example/posts/1', media_url: 'http://scontent.example.test/image.jpg' },
+    { permalink_url: 'https://user:pass@www.facebook.com/example/posts/1', media_url: 'https://user:pass@scontent.example.test/image.jpg' },
+    {
+      permalink_url: 'https://www.facebook.com/example/posts/1?access_token=fixture',
+      media_url: 'https://scontent.example.test/image.jpg?appsecret_proof=fixture',
+    },
+    {
+      permalink_url: 'https://www.facebook.com/example/posts/1?Access-Token=fixture',
+      media_url: 'https://scontent.example.test/image.jpg?client_secret=fixture',
+    },
+  ];
+  for (const [index, urls] of invalidCases.entries()) {
+    const candidate = post({ facebook_post_id: `invalid-url-${index}`, ...urls });
+    const db = makePool();
+    const result = await new PostRepository(db.pool).persistPosts([candidate], runTimestamp);
+    const saved = db.state.get(candidate.facebook_post_id);
+    assert.equal(result.insertedCount, 1);
+    assert.equal(saved.permalink_url, null);
+    assert.equal(saved.media_url, null);
+  }
+});
+
+test('keeps valid HTTPS URLs including benign query parameters', async () => {
+  const candidate = post({
+    permalink_url: 'https://www.facebook.com/example/posts/10001?ref=feed',
+    media_url: 'https://scontent.example.test/image.jpg?stp=c1&oh=abc',
+  });
+  const db = makePool();
+  const result = await new PostRepository(db.pool).persistPosts([candidate], runTimestamp);
+  const saved = db.state.get(candidate.facebook_post_id);
+  assert.equal(result.insertedCount, 1);
+  assert.equal(saved.permalink_url, candidate.permalink_url);
+  assert.equal(saved.media_url, candidate.media_url);
+});
+
+test('incoming invalid URLs normalize to NULL and preserve existing stored URLs', async () => {
+  const original = post({
+    permalink_url: 'https://www.facebook.com/example/posts/old',
+    media_url: 'https://scontent.example.test/old.jpg?stp=c1',
+    synced_at: '2026-12-19T00:00:00.000Z',
+    updated_at: '2026-12-19T00:00:00.000Z',
+  });
+  const db = makePool([original]);
+  const result = await new PostRepository(db.pool).persistPosts([post({
+    permalink_url: 'https://www.facebook.com/example/posts/new?access_token=fixture',
+    media_url: 'https://user:pass@scontent.example.test/new.jpg',
+  })], runTimestamp);
+  const saved = db.state.get(original.facebook_post_id);
+  assert.equal(result.unchangedCount, 1);
+  assert.equal(result.updatedCount, 0);
+  assert.equal(saved.permalink_url, original.permalink_url);
+  assert.equal(saved.media_url, original.media_url);
+  assert.equal(saved.synced_at, original.synced_at);
+  assert.equal(saved.updated_at, original.updated_at);
+});
+
+test('updates stored URLs when incoming HTTPS URLs are valid and changed', async () => {
+  const original = post({
+    permalink_url: 'https://www.facebook.com/example/posts/old',
+    media_url: 'https://scontent.example.test/old.jpg',
+    synced_at: '2026-12-19T00:00:00.000Z',
+    updated_at: '2026-12-19T00:00:00.000Z',
+  });
+  const db = makePool([original]);
+  const result = await new PostRepository(db.pool).persistPosts([post({
+    permalink_url: 'https://www.facebook.com/example/posts/new',
+    media_url: 'https://scontent.example.test/new.jpg?stp=c2',
+  })], runTimestamp);
+  const saved = db.state.get(original.facebook_post_id);
+  assert.equal(result.updatedCount, 1);
+  assert.equal(saved.permalink_url, 'https://www.facebook.com/example/posts/new');
+  assert.equal(saved.media_url, 'https://scontent.example.test/new.jpg?stp=c2');
+  assert.equal(saved.synced_at, runTimestamp);
+  assert.equal(saved.updated_at, runTimestamp);
+});
+
 test('deduplicates Facebook Post IDs in input and persists the latest occurrence once', async () => {
   const db = makePool();
   const result = await new PostRepository(db.pool).persistPosts([post(), post({ message: 'latest fixture' })], runTimestamp);
