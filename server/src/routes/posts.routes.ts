@@ -21,6 +21,7 @@ type PostRow = {
   id: string;
   facebook_post_id: string;
   external_page_id: string;
+  page_name: string;
   message: string | null;
   post_type: string | null;
   media_count: number;
@@ -185,6 +186,7 @@ function serializePost(row: PostRow) {
     id: row.facebook_post_id,
     postId: row.facebook_post_id,
     pageId: row.external_page_id,
+    pageName: row.page_name,
     message: row.message,
     postType: row.post_type,
     mediaCount: row.media_count,
@@ -238,6 +240,7 @@ async function fetchPosts(client: PoolClient, pageId: string, limit: number, fil
        p.id,
        p.facebook_post_id,
        fp.external_page_id,
+       fp.name AS page_name,
        p.message,
        p.post_type,
        CASE WHEN p.media_url IS NULL OR p.media_url = '' THEN 0 ELSE 1 END AS media_count,

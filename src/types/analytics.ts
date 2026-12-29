@@ -54,6 +54,7 @@ export interface Post {
   /** External Facebook Post ID used to identify and deduplicate the post in the UI. */
   postId: string;
   pageId: string;
+  pageName?: string;
   message: string;
   postType: PostType;
   /** Media count supplied by the active data source; Posts API currently reports URL presence (0 or 1). */
@@ -159,21 +160,4 @@ export interface AIAnalysisResult {
   summary: string;
   keywords: string[];
   engine: 'local-heuristic' | 'ollama-ready';
-}
-
-export interface SystemSettings {
-  metaGraphApiVersion: string;
-  metaApiBaseUrl: string;
-  syncIntervalMinutes: number;
-  autoDeduplicateByPostId: boolean;
-  ollamaEndpoint: string;
-  ollamaModel: string;
-  ollamaEnabled: boolean;
-  /** Optional future self-hosted Backend URL (Meta Graph API + Ollama runner) */
-  futureBackendApiBaseUrl: string;
-  /** Spark Plan cost-control & retention settings */
-  postRetentionMonths: number; // default 12
-  syncLogRetentionDays: number; // default 90
-  useSummaryCollectionsForDashboard: boolean; // daily_stats + monthly_stats
-  enableMemoryCache: boolean;
 }

@@ -6,6 +6,8 @@ import { postsRouter } from './routes/posts.routes.js';
 import { dashboardRouter } from './routes/dashboard.routes.js';
 import { topicsRouter } from './routes/topics.routes.js';
 import { reportsRouter } from './routes/reports.routes.js';
+import { createManualSyncRouter, isMutationOriginAllowed } from './routes/sync.routes.js';
+import { createDefaultManualSyncManager } from './sync/manualSyncManager.js';
 
 export const app = express();
 
@@ -17,7 +19,7 @@ app.use((req, res, next) => {
   if (origin && env.corsOrigins.includes(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   }
 
@@ -35,6 +37,9 @@ app.use('/api/v1/posts', postsRouter);
 app.use('/api/v1/dashboard', dashboardRouter);
 app.use('/api/v1/topics', topicsRouter);
 app.use('/api/v1/reports', reportsRouter);
+app.use('/api/v1/sync/manual', createManualSyncRouter(createDefaultManualSyncManager(), {
+  isOriginAllowed: (origin) => isMutationOriginAllowed(origin, env.corsOrigins, env.nodeEnv),
+}));
 
 app.use((_req, res) => {
   res.status(404).json({

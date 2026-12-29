@@ -10,8 +10,6 @@ export interface PublicFirebaseConfig {
   databaseId?: string;
 }
 
-export type FirebaseConfigSource = 'env' | 'firebase-applet-config.json' | 'none';
-
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -80,12 +78,6 @@ function readAppletJsonConfig(): PublicFirebaseConfig | null {
     appId: cfg.appId,
     databaseId: cfg.firestoreDatabaseId || undefined,
   };
-}
-
-export function getFirebaseConfigSource(): FirebaseConfigSource {
-  if (readEnvConfig()) return 'env';
-  if (readAppletJsonConfig()) return 'firebase-applet-config.json';
-  return 'none';
 }
 
 /**
@@ -181,70 +173,4 @@ export async function testFirestoreConnection(): Promise<{
     }
     return { reachable: true };
   }
-}
-
-export function getEnvStatusChecklist() {
-  const source = getFirebaseConfigSource();
-  const resolved = getPublicFirebaseConfig();
-  return [
-    {
-      key: 'VITE_FIREBASE_API_KEY',
-      present: Boolean(
-        (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim() ||
-          (source === 'firebase-applet-config.json' && resolved?.apiKey)
-      ),
-      fromFallback:
-        !(import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim() &&
-        source === 'firebase-applet-config.json',
-    },
-    {
-      key: 'VITE_FIREBASE_AUTH_DOMAIN',
-      present: Boolean(
-        (
-          import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined
-        )?.trim() ||
-          (source === 'firebase-applet-config.json' && resolved?.authDomain)
-      ),
-      fromFallback:
-        !(
-          import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined
-        )?.trim() && source === 'firebase-applet-config.json',
-    },
-    {
-      key: 'VITE_FIREBASE_PROJECT_ID',
-      present: Boolean(
-        (
-          import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined
-        )?.trim() ||
-          (source === 'firebase-applet-config.json' && resolved?.projectId)
-      ),
-      fromFallback:
-        !(
-          import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined
-        )?.trim() && source === 'firebase-applet-config.json',
-    },
-    {
-      key: 'VITE_FIREBASE_APP_ID',
-      present: Boolean(
-        (import.meta.env.VITE_FIREBASE_APP_ID as string | undefined)?.trim() ||
-          (source === 'firebase-applet-config.json' && resolved?.appId)
-      ),
-      fromFallback:
-        !(import.meta.env.VITE_FIREBASE_APP_ID as string | undefined)?.trim() &&
-        source === 'firebase-applet-config.json',
-    },
-    {
-      key: 'VITE_FIREBASE_DATABASE_ID',
-      present: Boolean(
-        (
-          import.meta.env.VITE_FIREBASE_DATABASE_ID as string | undefined
-        )?.trim() ||
-          (source === 'firebase-applet-config.json' && resolved?.databaseId)
-      ),
-      fromFallback:
-        !(
-          import.meta.env.VITE_FIREBASE_DATABASE_ID as string | undefined
-        )?.trim() && source === 'firebase-applet-config.json',
-    },
-  ];
 }

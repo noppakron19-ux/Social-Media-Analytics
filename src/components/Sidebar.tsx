@@ -24,7 +24,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'posts', label: 'โพสต์ทั้งหมด', icon: FileText },
-  { id: 'topics', label: 'วิเคราะห์หัวข้อ', icon: Tags },
+  { id: 'topics', label: 'วิเคราะห์เนื้อหา', icon: Tags },
   { id: 'reports', label: 'รายงานสรุป', icon: FileSpreadsheet },
   { id: 'settings', label: 'ตั้งค่าระบบ', icon: Settings },
 ];
@@ -99,9 +99,9 @@ export default function Sidebar({
 
       {/* Data-source context */}
       <div className="px-5 py-4 border-t border-slate-200 text-xs text-slate-500 space-y-1">
-        <p className="font-medium text-slate-700">ข้อมูลจาก Firestore</p>
+        <p className="font-medium text-slate-700">ข้อมูลจาก PostgreSQL Backend API</p>
         <p className="leading-relaxed">
-          1 Post ID = 1 โพสต์ · แสดงข้อมูลตามเอกสารที่โหลดได้
+          1 Post ID = 1 โพสต์ · โหลดข้อมูลผ่าน Backend API
         </p>
       </div>
     </div>

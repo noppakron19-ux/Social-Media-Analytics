@@ -1,18 +1,16 @@
 import { Router, Request, Response } from 'express';
 import { env } from '../config/env.js';
 import { pool } from '../db/pool.js';
+import {
+  TOPICS_DEFAULT_PAGE_LIMIT,
+  TOPICS_MAX_PAGE_LIMIT,
+  formatTopicsResponse,
+  type TopicsQueryRow,
+} from './topicsPayload.js';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-type TopicsQueryResult = {
-  total_posts: string;
-  analyzed_total: string;
-  analysis_status: Record<string, string>;
-  category_summary: Array<Record<string, unknown>>;
-  keywords_summary: Array<Record<string, unknown>>;
-  monthly_trend: Array<Record<string, unknown>>;
-};
+const MAX_PAGE_NUMBER = 1_000_000;
 
 export const topicsRouter = Router();
 
@@ -33,29 +31,34 @@ function validDate(value: string): boolean {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
-function countAsNumber(value: unknown): number {
-  if (typeof value !== 'string' || !/^\d+$/.test(value)) throw new Error('Invalid aggregate value');
-  const count = BigInt(value);
-  if (count > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Aggregate exceeds JSON safe integer range');
-  return Number(count);
-}
-
-function mapCounts(value: unknown): Record<string, number> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).map(([key, count]) => [key, countAsNumber(count)]));
+function parseBoundedInteger(
+  raw: string | undefined | null,
+  fallback: number,
+  min: number,
+  max: number
+): number | false {
+  if (raw === null) return false;
+  if (raw === undefined) return fallback;
+  if (!/^\d+$/.test(raw)) return false;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) return false;
+  return value;
 }
 
 const TOPICS_QUERY = `
 WITH scoped_posts AS MATERIALIZED (
   SELECT
     p.id,
+    p.facebook_post_id,
+    p.message,
+    p.post_type,
+    p.permalink_url,
     p.created_time,
     p.like_count,
     pa.analysis_status,
     pa.keywords,
     CASE WHEN c.is_active THEN c.id END AS active_category_id,
-    CASE WHEN c.is_active THEN c.name END AS active_category_name,
-    CASE WHEN c.is_active THEN c.description END AS active_category_description
+    CASE WHEN c.is_active THEN c.name END AS active_category_name
   FROM public.posts p
   JOIN public.facebook_pages fp ON fp.id = p.page_id
   LEFT JOIN public.post_analysis pa ON pa.post_id = p.id
@@ -75,6 +78,11 @@ analysis_totals AS (
     count(*) FILTER (WHERE analysis_status = 'failed')::text AS failed,
     count(*) FILTER (WHERE analysis_status = 'completed')::text AS analyzed_total
   FROM scoped_posts
+),
+category_count AS (
+  SELECT count(DISTINCT active_category_id)::text AS categories_found
+  FROM scoped_posts
+  WHERE active_category_id IS NOT NULL
 ),
 active_categories AS (
   SELECT id, name, description
@@ -185,11 +193,36 @@ trend_series AS (
   FROM trend_months tm
   CROSS JOIN top_categories tc
   LEFT JOIN trend_counts cnt ON cnt.month = tm.month AND cnt.category_id = tc.id
+),
+daily_trend AS (
+  SELECT
+    to_char(created_time AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM-DD') AS date,
+    count(*)::text AS total_posts,
+    count(*) FILTER (WHERE analysis_status = 'completed')::text AS analyzed_posts
+  FROM scoped_posts
+  GROUP BY to_char(created_time AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM-DD')
+  ORDER BY date ASC
+),
+content_monthly_trend AS (
+  SELECT
+    to_char(created_time AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM') AS month,
+    count(*)::text AS total_posts,
+    count(*) FILTER (WHERE analysis_status = 'completed')::text AS analyzed_posts
+  FROM scoped_posts
+  GROUP BY to_char(created_time AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM')
+  ORDER BY month ASC
+),
+paged_posts AS (
+  SELECT *
+  FROM scoped_posts
+  ORDER BY created_time DESC, id DESC
+  LIMIT $5::integer OFFSET $6::integer
 )
 SELECT
   (SELECT count(*)::text FROM scoped_posts) AS total_posts,
   at.analyzed_total,
   jsonb_build_object('pending', at.pending, 'completed', at.completed, 'failed', at.failed) AS analysis_status,
+  cc.categories_found,
   COALESCE((
     SELECT jsonb_agg(jsonb_build_object('id', cs.id, 'name', cs.name, 'description', cs.description,
       'count', cs.post_count, 'avgLikes', cs.avg_likes, 'topKeywords', cs.top_keywords)
@@ -208,12 +241,40 @@ SELECT
       FROM trend_series series WHERE series.month = months.month
     )) ORDER BY months.month ASC)
     FROM trend_months months
-  ), '[]'::jsonb) AS monthly_trend
-FROM analysis_totals at;
+  ), '[]'::jsonb) AS monthly_trend,
+  COALESCE((
+    SELECT jsonb_agg(jsonb_build_object('date', dt.date, 'totalPosts', dt.total_posts, 'analyzedPosts', dt.analyzed_posts)
+      ORDER BY dt.date ASC)
+    FROM daily_trend dt
+  ), '[]'::jsonb) AS daily_trend,
+  COALESCE((
+    SELECT jsonb_agg(jsonb_build_object('month', cmt.month, 'totalPosts', cmt.total_posts, 'analyzedPosts', cmt.analyzed_posts)
+      ORDER BY cmt.month ASC)
+    FROM content_monthly_trend cmt
+  ), '[]'::jsonb) AS content_monthly_trend,
+  COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'id', pp.id,
+      'postId', pp.facebook_post_id,
+      'messageExcerpt', left(COALESCE(pp.message, ''), 240),
+      'messageLength', char_length(COALESCE(pp.message, '')),
+      'createdTime', to_char(pp.created_time AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+      'postType', pp.post_type,
+      'permalinkUrl', pp.permalink_url,
+      'categoryId', pp.active_category_id,
+      'categoryName', pp.active_category_name,
+      'analysisStatus', COALESCE(pp.analysis_status, 'pending'),
+      'analyzed', COALESCE(pp.analysis_status = 'completed', false)
+    ) ORDER BY pp.created_time DESC, pp.id DESC)
+    FROM paged_posts pp
+  ), '[]'::jsonb) AS content_posts
+FROM analysis_totals at
+CROSS JOIN category_count cc;
 `;
 
 topicsRouter.get('/', async (req, res) => {
-  if (Object.keys(req.query).some((key) => !['startDate', 'endDate', 'categoryId'].includes(key))) {
+  const allowedParams = ['startDate', 'endDate', 'categoryId', 'page', 'limit'];
+  if (Object.keys(req.query).some((key) => !allowedParams.includes(key))) {
     sendBadRequest(res, 'Unsupported query parameter.');
     return;
   }
@@ -221,7 +282,9 @@ topicsRouter.get('/', async (req, res) => {
   const startDate = queryValue(req, 'startDate');
   const endDate = queryValue(req, 'endDate');
   const categoryId = queryValue(req, 'categoryId');
-  if (startDate === null || endDate === null || categoryId === null) {
+  const pageRaw = queryValue(req, 'page');
+  const limitRaw = queryValue(req, 'limit');
+  if ([startDate, endDate, categoryId, pageRaw, limitRaw].some((value) => value === null)) {
     sendBadRequest(res, 'Query parameters must have a single value.');
     return;
   }
@@ -235,6 +298,16 @@ topicsRouter.get('/', async (req, res) => {
   }
   if (categoryId && !UUID_PATTERN.test(categoryId)) {
     sendBadRequest(res, 'categoryId must be a valid UUID.');
+    return;
+  }
+  const page = parseBoundedInteger(pageRaw, 1, 1, MAX_PAGE_NUMBER);
+  if (page === false) {
+    sendBadRequest(res, `page must be an integer between 1 and ${MAX_PAGE_NUMBER}.`);
+    return;
+  }
+  const limit = parseBoundedInteger(limitRaw, TOPICS_DEFAULT_PAGE_LIMIT, 1, TOPICS_MAX_PAGE_LIMIT);
+  if (limit === false) {
+    sendBadRequest(res, `limit must be an integer between 1 and ${TOPICS_MAX_PAGE_LIMIT}.`);
     return;
   }
 
@@ -252,59 +325,30 @@ topicsRouter.get('/', async (req, res) => {
        LIMIT 1;`,
       [env.trackedFacebookPageId]
     );
-    const page = pageResult.rows[0];
-    if (!page) {
+    const trackedPage = pageResult.rows[0];
+    if (!trackedPage) {
       res.status(404).json({ success: false, error: { code: 'PAGE_NOT_FOUND', message: 'Tracked Facebook Page was not found.' } });
       return;
     }
-    if (!page.is_active) {
+    if (!trackedPage.is_active) {
       res.status(409).json({ success: false, error: { code: 'PAGE_INACTIVE', message: 'Tracked Facebook Page is inactive.' } });
       return;
     }
 
-    const result = await client.query<TopicsQueryResult>(TOPICS_QUERY, [page.id, startDate ?? null, endDate ?? null, categoryId ?? null]);
-    const row = result.rows[0];
-    const totalPosts = countAsNumber(row.total_posts);
-    const analyzedTotal = countAsNumber(row.analyzed_total);
-    const categorySummary = row.category_summary.map((category) => {
-      const count = countAsNumber(category.count);
-      const avgLikes = category.avgLikes === null ? null : Number(category.avgLikes);
-      return {
-        id: category.id,
-        name: category.name,
-        description: category.description,
-        count,
-        percentage: totalPosts > 0 ? Number(((count / totalPosts) * 100).toFixed(1)) : 0,
-        avgLikes: avgLikes !== null && Number.isFinite(avgLikes) ? avgLikes : null,
-        topKeywords: Array.isArray(category.topKeywords) ? category.topKeywords : [],
-      };
+    const offset = (page - 1) * limit;
+    const result = await client.query<TopicsQueryRow>(
+      TOPICS_QUERY,
+      [trackedPage.id, startDate ?? null, endDate ?? null, categoryId ?? null, limit, offset]
+    );
+    const formatted = formatTopicsResponse(result.rows[0], {
+      startDate: startDate ?? null,
+      endDate: endDate ?? null,
+      categoryId: categoryId ?? null,
+      page,
+      limit,
     });
 
-    res.status(200).json({
-      success: true,
-      data: {
-        totalPosts,
-        analyzedPosts: analyzedTotal,
-        categorySummary,
-        keywordsSummary: row.keywords_summary.map((keyword) => ({
-          keyword: keyword.keyword,
-          postCount: countAsNumber(keyword.postCount),
-        })),
-        analysisStatus: mapCounts(row.analysis_status),
-        monthlyTrend: row.monthly_trend.map((month) => ({
-          month: month.month,
-          categories: Array.isArray(month.categories)
-            ? month.categories.map((category) => ({ ...category, count: countAsNumber(category.count) }))
-            : [],
-        })),
-      },
-      meta: {
-        startDate: startDate ?? null,
-        endDate: endDate ?? null,
-        categoryId: categoryId ?? null,
-        timeZone: 'Asia/Bangkok',
-      },
-    });
+    res.status(200).json({ success: true, ...formatted });
   } catch {
     res.status(503).json({ success: false, error: { code: 'DATABASE_UNAVAILABLE', message: 'Topics data is temporarily unavailable.' } });
   } finally {

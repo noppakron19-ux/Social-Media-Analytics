@@ -7,7 +7,6 @@ import {
   Post,
   PostType,
   SyncLog,
-  SystemSettings,
 } from '../types/analytics';
 
 export const IMG_COMMUNITY_MEETING =
@@ -1034,19 +1033,3 @@ export const INITIAL_REPORTS: AnalysisReport[] = [
     createdAt: '2026-12-01T09:00:00+07:00',
   },
 ];
-
-export const INITIAL_SETTINGS: SystemSettings = {
-  metaGraphApiVersion: 'v21.0',
-  metaApiBaseUrl: 'https://graph.facebook.com',
-  syncIntervalMinutes: 60,
-  autoDeduplicateByPostId: true,
-  ollamaEndpoint: 'http://localhost:11434/api/generate',
-  ollamaModel: 'llama3.1:8b',
-  ollamaEnabled: false,
-  futureBackendApiBaseUrl:
-    (import.meta.env.VITE_BACKEND_API_URL as string | undefined)?.trim() ?? '',
-  postRetentionMonths: 12,
-  syncLogRetentionDays: 90,
-  useSummaryCollectionsForDashboard: true,
-  enableMemoryCache: true,
-};

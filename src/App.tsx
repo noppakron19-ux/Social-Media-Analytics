@@ -1,68 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
+import type { BackendApiStatus } from './components/Topbar';
 import DashboardView from './components/DashboardView';
 import PostsView from './components/PostsView';
 import TopicsView from './components/TopicsView';
 import ReportsView from './components/ReportsView';
 import SettingsView from './components/SettingsView';
-import { CATEGORY_ID_TO_NAME, CATEGORY_TAXONOMY } from './config/categoryTaxonomy';
 import {
-  AnalysisReport,
-  CategoryName,
-  DailyStat,
   DashboardFilterState,
-  FacebookPage,
   MenuSection,
-  MonthlyStat,
   Post,
   PostType,
-  SystemSettings,
 } from './types/analytics';
-import { FirestorePostAnalysisDoc, FirestorePostDoc, TRACKED_FACEBOOK_PAGE_ID } from './types/firestore';
-import { hasFirebaseConfig } from './services/firebase';
-import {
-  clearFirestoreMemoryCache,
-  fetchDailyStatsRange,
-  fetchFacebookPages,
-  fetchMonthlyStatsRange,
-  fetchPostAnalyses,
-  fetchPostsWithCursor,
-} from './services/firestoreService';
-import { deduplicatePostsByPostId } from './services/postAnalyzer';
-import { clearStatsMemoryCache } from './services/statsAggregationService';
-import { ApiClientError, getCategories, getDashboard, getPosts, getTopics, getReports } from './services/apiClient';
+import { ApiClientError, getCategories, getDashboard, getPosts, getTopics, getReports, getSavedReports, getSavedReportDetail } from './services/apiClient';
 import { beginLatestRequest, getCachedValue, invalidateLatestRequest, isLatestRequest } from './services/requestControl';
-import type { PostsQueryParams, ReportsQueryParams, TopicsQueryParams } from './types/api';
+import type { PostsQueryParams, ReportsQueryParams, SavedReportsQueryParams, TopicsQueryParams } from './types/api';
 import { mapCategoryApiToPostsOption, mapPostApiToPost } from './services/postsApiMapper';
 import type { PostsCategoryOption } from './types/analytics';
 import { mapDashboardApiToViewModel } from './services/dashboardApiMapper';
 import type { DashboardApiViewModel } from './services/dashboardApiMapper';
 import { mapTopicsApiToViewModel } from './services/topicsApiMapper';
 import type { TopicsApiViewModel } from './services/topicsApiMapper';
-import { mapReportsApiToViewModel } from './services/reportsApiMapper';
-import type { ReportsApiViewModel } from './services/reportsApiMapper';
+import { mapReportsApiToViewModel, mapSavedReportsApiToViewModel, mapSavedReportDetailApiToViewModel } from './services/reportsApiMapper';
+import type { ReportsApiViewModel, SavedReportsApiViewModel, SavedReportDetailApiViewModel } from './services/reportsApiMapper';
 
 function todayDate(): string {
   const now = new Date();
   const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
   return local.toISOString().slice(0, 10);
 }
-
-const DEFAULT_SETTINGS: SystemSettings = {
-  metaGraphApiVersion: 'v27.0',
-  metaApiBaseUrl: 'https://graph.facebook.com',
-  syncIntervalMinutes: 60,
-  autoDeduplicateByPostId: true,
-  ollamaEndpoint: 'http://localhost:11434',
-  ollamaModel: 'llama3.1',
-  ollamaEnabled: false,
-  futureBackendApiBaseUrl: '',
-  postRetentionMonths: 12,
-  syncLogRetentionDays: 90,
-  useSummaryCollectionsForDashboard: true,
-  enableMemoryCache: true,
-};
 
 const DEFAULT_DASHBOARD_FILTERS: DashboardFilterState = {
   startDate: `${Number(todayDate().slice(0, 4)) - 1}${todayDate().slice(4)}`,
@@ -72,56 +39,10 @@ const DEFAULT_DASHBOARD_FILTERS: DashboardFilterState = {
   granularity: 'monthly',
 };
 
-function defaultStatsRange() {
-  return {
-    startDate: DEFAULT_DASHBOARD_FILTERS.startDate,
-    endDate: DEFAULT_DASHBOARD_FILTERS.endDate,
-    startMonth: DEFAULT_DASHBOARD_FILTERS.startDate.slice(0, 7),
-    endMonth: DEFAULT_DASHBOARD_FILTERS.endDate.slice(0, 7),
-  };
-}
-
-function mapFirestorePosts(
-  docs: FirestorePostDoc[],
-  analysesMap: Map<string, FirestorePostAnalysisDoc>,
-  categoryNames: Map<string, CategoryName>
-): Post[] {
-  return docs.map((post) => {
-    const analysis = analysesMap.get(post.postId);
-    const categoryId = analysis?.categoryId ?? null;
-    const category = categoryId ? categoryNames.get(categoryId) ?? categoryId : '—';
-
-    return {
-      id: post.postId,
-      postId: post.postId,
-      pageId: post.pageId,
-      message: post.message,
-      postType: post.postType,
-      mediaCount: post.mediaUrl ? 1 : 0,
-      imageUrl: post.mediaUrl ?? undefined,
-      permalinkUrl: post.permalinkUrl,
-      createdTime: post.createdTime,
-      likeCount: post.likeCount,
-      shareCount: post.shareCount,
-      commentCount: post.commentCount,
-      categoryId: categoryId ?? '',
-      category,
-      aiSummary: analysis?.aiSummary ?? '',
-      keywords: analysis?.keywords ?? [],
-      analyzed: Boolean(analysis),
-      analysisStatus: analysis ? 'completed' : post.analysisStatus,
-      updatedAt: post.updatedAt,
-    };
-  });
-}
-
 export default function App() {
-  const firebaseConfigured = hasFirebaseConfig();
   const [activeMenu, setActiveMenu] = useState<MenuSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [pages, setPages] = useState<FacebookPage[]>([]);
-  const [legacyPosts, setLegacyPosts] = useState<Post[]>([]);
   const [apiPosts, setApiPosts] = useState<Post[]>([]);
   const [apiCategories, setApiCategories] = useState<PostsCategoryOption[]>([]);
   const [isApiPostsLoading, setIsApiPostsLoading] = useState(false);
@@ -140,23 +61,15 @@ export default function App() {
   const [reportsApiData, setReportsApiData] = useState<ReportsApiViewModel | null>(null);
   const [isReportsApiLoading, setIsReportsApiLoading] = useState(false);
   const [reportsApiError, setReportsApiError] = useState<string | null>(null);
-  const categories = CATEGORY_TAXONOMY;
-  const reportsHistory: AnalysisReport[] = [];
-  const [settings, setSettings] = useState<SystemSettings>(DEFAULT_SETTINGS);
+  const [savedReportsApiData, setSavedReportsApiData] = useState<SavedReportsApiViewModel | null>(null);
+  const [isSavedReportsLoading, setIsSavedReportsLoading] = useState(false);
+  const [savedReportsError, setSavedReportsError] = useState<string | null>(null);
+  const [savedReportDetail, setSavedReportDetail] = useState<SavedReportDetailApiViewModel | null>(null);
+  const [isSavedReportDetailLoading, setIsSavedReportDetailLoading] = useState(false);
+  const [savedReportDetailError, setSavedReportDetailError] = useState<string | null>(null);
+  const [savedReportDetailId, setSavedReportDetailId] = useState<string | null>(null);
 
-  const [liveDailyStats, setLiveDailyStats] = useState<DailyStat[]>([]);
-  const [liveMonthlyStats, setLiveMonthlyStats] = useState<MonthlyStat[]>([]);
-  const [isStatsLoading, setIsStatsLoading] = useState(firebaseConfigured);
-  const [statsError, setStatsError] = useState<string | null>(null);
-  const [isAnalysisLoading, setIsAnalysisLoading] = useState(firebaseConfigured);
-  const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [isPostsLoading, setIsPostsLoading] = useState(firebaseConfigured);
-  const [postsError, setPostsError] = useState<string | null>(null);
-  const [isUsingLiveFirestore, setIsUsingLiveFirestore] = useState(false);
-  const [hasMorePosts, setHasMorePosts] = useState(false);
-  const [postsPageNumber, setPostsPageNumber] = useState(1);
   const isMountedRef = useRef(false);
-  const postsRequestIdRef = useRef(0);
   const apiPostsRequestIdRef = useRef(0);
   const apiCategoriesRequestIdRef = useRef(0);
   const apiPostsAbortRef = useRef<AbortController | null>(null);
@@ -177,13 +90,13 @@ export default function App() {
   const reportsApiAbortRef = useRef<AbortController | null>(null);
   const reportsApiFiltersRef = useRef<ReportsQueryParams>({});
   const reportsApiCacheRef = useRef(new Map<string, ReportsApiViewModel>());
-  const supportingRequestIdRef = useRef(0);
-  const firestorePostsRef = useRef<FirestorePostDoc[] | null>(null);
-  const postAnalysesRef = useRef<Map<string, FirestorePostAnalysisDoc>>(new Map());
-  const categoryNamesRef = useRef<Map<string, CategoryName>>(CATEGORY_ID_TO_NAME);
-  const postsCursorStackRef = useRef<Array<string | null>>([null]);
-  const postsCursorIndexRef = useRef(0);
-  const nextPostsCursorRef = useRef<string | null>(null);
+  const savedReportsRequestIdRef = useRef(0);
+  const savedReportsAbortRef = useRef<AbortController | null>(null);
+  const savedReportsFiltersRef = useRef<SavedReportsQueryParams>({ page: 1, limit: 10 });
+  const savedReportsCacheRef = useRef(new Map<string, SavedReportsApiViewModel>());
+  const savedReportDetailRequestIdRef = useRef(0);
+  const savedReportDetailAbortRef = useRef<AbortController | null>(null);
+  const savedReportDetailCacheRef = useRef(new Map<string, SavedReportDetailApiViewModel>());
 
   const [dashboardFilters, setDashboardFilters] = useState<DashboardFilterState>(
     DEFAULT_DASHBOARD_FILTERS
@@ -196,8 +109,6 @@ export default function App() {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      postsRequestIdRef.current += 1;
-      supportingRequestIdRef.current += 1;
       apiPostsRequestIdRef.current += 1;
       apiCategoriesRequestIdRef.current += 1;
       apiPostsAbortRef.current?.abort();
@@ -208,63 +119,11 @@ export default function App() {
       topicsApiAbortRef.current?.abort();
       reportsApiRequestIdRef.current += 1;
       reportsApiAbortRef.current?.abort();
+      savedReportsRequestIdRef.current += 1;
+      savedReportsAbortRef.current?.abort();
+      savedReportDetailRequestIdRef.current += 1;
+      savedReportDetailAbortRef.current?.abort();
     };
-  }, []);
-
-  const loadPostsFromFirestore = useCallback(async (useCache: boolean, cursor: string | null = null) => {
-    const requestId = ++postsRequestIdRef.current;
-    setIsPostsLoading(true);
-    setPostsError(null);
-
-    try {
-      const postsPage = await fetchPostsWithCursor(
-        { limit: 50, pageId: TRACKED_FACEBOOK_PAGE_ID, sortOrder: 'desc', ...(cursor ? { cursor } : {}) },
-        { useCache }
-      );
-      if (!isMountedRef.current || requestId !== postsRequestIdRef.current) {
-        return { hasData: false };
-      }
-
-      firestorePostsRef.current = postsPage.items;
-      nextPostsCursorRef.current = postsPage.nextCursor;
-      setHasMorePosts(postsPage.hasMore);
-      setLegacyPosts(mapFirestorePosts(postsPage.items, postAnalysesRef.current, categoryNamesRef.current));
-      setIsUsingLiveFirestore(true);
-      setPostsError(null);
-      setIsAnalysisLoading(true);
-      setAnalysisError(null);
-      void fetchPostAnalyses(postsPage.items.map((post) => post.postId), useCache)
-        .then((analyses) => {
-          if (!isMountedRef.current || requestId !== postsRequestIdRef.current) return;
-          postAnalysesRef.current = analyses;
-          setLegacyPosts(mapFirestorePosts(postsPage.items, analyses, categoryNamesRef.current));
-          setIsAnalysisLoading(false);
-        })
-        .catch((error) => {
-          if (!isMountedRef.current || requestId !== postsRequestIdRef.current) return;
-          setAnalysisError(error instanceof Error ? error.message : 'โหลดผลวิเคราะห์ไม่สำเร็จ');
-          setIsAnalysisLoading(false);
-        });
-      return { hasData: postsPage.items.length > 0 };
-    } catch (error) {
-      if (isMountedRef.current && requestId === postsRequestIdRef.current) {
-        firestorePostsRef.current = null;
-        setLegacyPosts([]);
-        setIsUsingLiveFirestore(false);
-        setHasMorePosts(false);
-        nextPostsCursorRef.current = null;
-        setIsAnalysisLoading(false);
-        setPostsError(
-          error instanceof Error ? error.message : 'เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ'
-        );
-        console.warn('Firestore Posts load failed.', error);
-      }
-      return { hasData: false };
-    } finally {
-      if (isMountedRef.current && requestId === postsRequestIdRef.current) {
-        setIsPostsLoading(false);
-      }
-    }
   }, []);
 
   const loadPostsFromApi = useCallback(async (filters: PostsQueryParams, cursor: string | null = null) => {
@@ -377,12 +236,19 @@ export default function App() {
   }, [dashboardFilters.endDate, dashboardFilters.startDate, loadDashboardFromApi]);
 
   const loadTopicsFromApi = useCallback(async (filters: TopicsQueryParams, retry = false) => {
-    topicsApiFiltersRef.current = filters;
+    const normalizedFilters: TopicsQueryParams = {
+      ...filters,
+      page: filters.page ?? 1,
+      limit: filters.limit ?? 10,
+    };
+    topicsApiFiltersRef.current = normalizedFilters;
     const requestId = beginLatestRequest(topicsApiRequestIdRef, topicsApiAbortRef);
     const cacheKey = JSON.stringify([
-      filters.startDate ?? null,
-      filters.endDate ?? null,
-      filters.categoryId ?? null,
+      normalizedFilters.startDate ?? null,
+      normalizedFilters.endDate ?? null,
+      normalizedFilters.categoryId ?? null,
+      normalizedFilters.page,
+      normalizedFilters.limit,
     ]);
     const cached = getCachedValue(topicsApiCacheRef.current, cacheKey, retry);
     if (cached) {
@@ -399,7 +265,7 @@ export default function App() {
     setIsTopicsApiLoading(true);
 
     try {
-      const response = await getTopics(filters, { signal: controller.signal });
+      const response = await getTopics(normalizedFilters, { signal: controller.signal });
       if (!isMountedRef.current || !isLatestRequest(topicsApiRequestIdRef, requestId)) return;
       const mapped = mapTopicsApiToViewModel(response);
       topicsApiCacheRef.current.set(cacheKey, mapped);
@@ -423,6 +289,11 @@ export default function App() {
 
   const retryTopicsApi = useCallback(() => {
     void loadTopicsFromApi(topicsApiFiltersRef.current, true);
+  }, [loadTopicsFromApi]);
+
+  const handleTopicsPageChange = useCallback((page: number) => {
+    if (!Number.isSafeInteger(page) || page < 1) return;
+    void loadTopicsFromApi({ ...topicsApiFiltersRef.current, page });
   }, [loadTopicsFromApi]);
 
   const loadReportsFromApi = useCallback(async (filters: ReportsQueryParams, retry = false) => {
@@ -485,25 +356,6 @@ export default function App() {
     void loadReportsFromApi(filters);
   }, [loadReportsFromApi]);
 
-  const loadNextPostsPage = useCallback(() => {
-    const cursor = nextPostsCursorRef.current;
-    if (!cursor) return;
-    const nextIndex = postsCursorIndexRef.current + 1;
-    postsCursorStackRef.current[nextIndex] = cursor;
-    postsCursorIndexRef.current = nextIndex;
-    setPostsPageNumber(nextIndex + 1);
-    void loadPostsFromFirestore(settings.enableMemoryCache, cursor);
-  }, [loadPostsFromFirestore, settings.enableMemoryCache]);
-
-  const loadPreviousPostsPage = useCallback(() => {
-    const previousIndex = postsCursorIndexRef.current - 1;
-    if (previousIndex < 0) return;
-    const cursor = postsCursorStackRef.current[previousIndex] ?? null;
-    postsCursorIndexRef.current = previousIndex;
-    setPostsPageNumber(previousIndex + 1);
-    void loadPostsFromFirestore(settings.enableMemoryCache, cursor);
-  }, [loadPostsFromFirestore, settings.enableMemoryCache]);
-
   const handleApiPostsFiltersChange = useCallback((filters: PostsQueryParams) => {
     apiPostsFiltersRef.current = filters;
     apiPostsCursorStackRef.current = [null];
@@ -538,144 +390,131 @@ export default function App() {
     void loadPostsFromApi(apiPostsFiltersRef.current, cursor);
   }, [loadPostsFromApi]);
 
-  const loadSupportingFirestoreData = useCallback(async (useCache: boolean) => {
-    const requestId = ++supportingRequestIdRef.current;
-    setIsStatsLoading(true);
-    setIsAnalysisLoading(true);
-    const statsRange = defaultStatsRange();
-    const results = await Promise.allSettled([
-      fetchFacebookPages(useCache),
-      fetchDailyStatsRange(statsRange.startDate, statsRange.endDate, useCache),
-      fetchMonthlyStatsRange(statsRange.startMonth, statsRange.endMonth, useCache),
+  const loadSavedReportsFromApi = useCallback(async (filters: SavedReportsQueryParams, retry = false) => {
+    const normalizedFilters: SavedReportsQueryParams = {
+      ...filters,
+      page: filters.page ?? 1,
+      limit: filters.limit ?? 10,
+    };
+    savedReportsFiltersRef.current = normalizedFilters;
+    const requestId = beginLatestRequest(savedReportsRequestIdRef, savedReportsAbortRef);
+    const cacheKey = JSON.stringify([
+      normalizedFilters.reportType ?? null,
+      normalizedFilters.startDate ?? null,
+      normalizedFilters.endDate ?? null,
+      normalizedFilters.status ?? null,
+      normalizedFilters.page,
+      normalizedFilters.limit,
     ]);
-
-    if (!isMountedRef.current || requestId !== supportingRequestIdRef.current) {
+    const cached = getCachedValue(savedReportsCacheRef.current, cacheKey, retry);
+    if (cached) {
+      setSavedReportsApiData(cached);
+      setSavedReportsError(null);
+      setIsSavedReportsLoading(false);
       return;
     }
 
-    const [pagesResult, dailyResult, monthlyResult] = results;
-    const failedStats = [dailyResult, monthlyResult]
-      .filter((result) => result.status === 'rejected')
-      .map((result) => result.status === 'rejected' ? String(result.reason?.message ?? result.reason) : '');
-    setStatsError(failedStats.length ? failedStats.join(' · ') : null);
-    setIsStatsLoading(false);
+    const controller = new AbortController();
+    savedReportsAbortRef.current = controller;
+    setSavedReportsApiData(null);
+    setSavedReportsError(null);
+    setIsSavedReportsLoading(true);
 
-    if (pagesResult.status === 'fulfilled') {
-      const mappedPages: FacebookPage[] = pagesResult.value
-        .filter((page) => page.pageId === TRACKED_FACEBOOK_PAGE_ID)
-        .map((page) => ({
-          id: page.pageId,
-          pageId: page.pageId,
-          pageName: page.pageName,
-          pageUrl: page.pageUrl,
-          isActive: page.isActive,
-          accessTokenConfiguredOnBackend: false,
-          lastSyncAt: page.lastSyncAt,
-          createdAt: page.createdAt,
-          status: page.isActive ? 'awaiting_api' : 'paused',
-          categoryLabel: 'เพจในระบบ Firestore',
-          followersCount: 0,
-        }));
-      setPages(mappedPages);
-    } else {
-      setPages([]);
-      console.warn(
-        'Firestore Pages load failed.',
-        pagesResult.reason
-      );
-    }
-
-    if (dailyResult.status === 'fulfilled') {
-      setLiveDailyStats(dailyResult.value);
-    } else {
-      setLiveDailyStats([]);
-      console.warn('Firestore daily stats load failed.', dailyResult.reason);
-    }
-
-    if (monthlyResult.status === 'fulfilled') {
-      setLiveMonthlyStats(monthlyResult.value);
-    } else {
-      setLiveMonthlyStats([]);
-      console.warn('Firestore monthly stats load failed.', monthlyResult.reason);
-    }
-
-  }, []);
-
-  const retryPostAnalyses = useCallback(async () => {
-    setIsAnalysisLoading(true);
-    setAnalysisError(null);
     try {
-      const postIds = firestorePostsRef.current?.map((post) => post.postId) ?? [];
-      const analyses = await fetchPostAnalyses(postIds, false);
-      if (!isMountedRef.current) return;
-      postAnalysesRef.current = analyses;
-      if (firestorePostsRef.current !== null) {
-        setLegacyPosts(mapFirestorePosts(firestorePostsRef.current, analyses, categoryNamesRef.current));
+      const response = await getSavedReports(normalizedFilters, { signal: controller.signal });
+      if (!isMountedRef.current || !isLatestRequest(savedReportsRequestIdRef, requestId)) return;
+      const mapped = mapSavedReportsApiToViewModel(response);
+      if (mapped.pagination.page !== normalizedFilters.page || mapped.pagination.limit !== normalizedFilters.limit) {
+        throw new Error('Saved reports API returned pagination that does not match the request.');
       }
+      if ((normalizedFilters.reportType ?? null) !== mapped.meta.filters.reportType ||
+          (normalizedFilters.startDate ?? null) !== mapped.meta.filters.startDate ||
+          (normalizedFilters.endDate ?? null) !== mapped.meta.filters.endDate ||
+          (normalizedFilters.status ?? null) !== mapped.meta.filters.status) {
+        throw new Error('Saved reports API returned filters that do not match the request.');
+      }
+      savedReportsCacheRef.current.set(cacheKey, mapped);
+      if (savedReportsCacheRef.current.size > 12) {
+        const oldestKey = savedReportsCacheRef.current.keys().next().value;
+        if (oldestKey) savedReportsCacheRef.current.delete(oldestKey);
+      }
+      setSavedReportsApiData(mapped);
+      setSavedReportsError(null);
     } catch (error) {
-      if (isMountedRef.current) setAnalysisError(error instanceof Error ? error.message : 'โหลดผลวิเคราะห์ไม่สำเร็จ');
+      if (!isMountedRef.current || !isLatestRequest(savedReportsRequestIdRef, requestId)) return;
+      if (error instanceof ApiClientError && error.kind === 'aborted') return;
+      setSavedReportsApiData(null);
+      setSavedReportsError(error instanceof Error ? error.message : 'ไม่สามารถโหลดรายการรายงานจาก Backend API ได้');
     } finally {
-      if (isMountedRef.current) setIsAnalysisLoading(false);
+      if (isMountedRef.current && isLatestRequest(savedReportsRequestIdRef, requestId)) {
+        setIsSavedReportsLoading(false);
+      }
     }
   }, []);
 
-  const retryDashboardStats = useCallback(async () => {
-    setIsStatsLoading(true);
-    setStatsError(null);
-    const statsRange = defaultStatsRange();
-    const [dailyResult, monthlyResult] = await Promise.allSettled([
-      fetchDailyStatsRange(statsRange.startDate, statsRange.endDate, false),
-      fetchMonthlyStatsRange(statsRange.startMonth, statsRange.endMonth, false),
-    ]);
-    if (!isMountedRef.current) return;
-    setLiveDailyStats(dailyResult.status === 'fulfilled' ? dailyResult.value : []);
-    setLiveMonthlyStats(monthlyResult.status === 'fulfilled' ? monthlyResult.value : []);
-    const errors = [dailyResult, monthlyResult]
-      .filter((result) => result.status === 'rejected')
-      .map((result) => result.status === 'rejected' ? String(result.reason?.message ?? result.reason) : '');
-    setStatsError(errors.length ? errors.join(' · ') : null);
-    setIsStatsLoading(false);
-  }, []);
+  const retrySavedReportsApi = useCallback(() => {
+    void loadSavedReportsFromApi(savedReportsFiltersRef.current, true);
+  }, [loadSavedReportsFromApi]);
 
-  const loadFromFirestore = useCallback(
-    async (useCache: boolean) => {
-      const [postsResult] = await Promise.all([
-        loadPostsFromFirestore(useCache),
-        loadSupportingFirestoreData(useCache),
-      ]);
-      return postsResult;
-    },
-    [loadPostsFromFirestore, loadSupportingFirestoreData]
-  );
+  const handleSavedReportsFiltersChange = useCallback((filters: SavedReportsQueryParams) => {
+    void loadSavedReportsFromApi(filters);
+  }, [loadSavedReportsFromApi]);
 
-  useEffect(() => {
-    if (!firebaseConfigured) {
-      setIsUsingLiveFirestore(false);
-      setIsPostsLoading(false);
-      setPostsError('ยังไม่ได้ตั้งค่า Firebase จึงไม่สามารถโหลด Posts จาก Firestore ได้');
-      setStatsError('ยังไม่ได้ตั้งค่า Firebase จึงไม่สามารถโหลดสถิติจาก Firestore ได้');
-      setIsStatsLoading(false);
-      setAnalysisError('ยังไม่ได้ตั้งค่า Firebase จึงไม่สามารถโหลดผลวิเคราะห์จาก Firestore ได้');
-      setIsAnalysisLoading(false);
-      setHasMorePosts(false);
-      setPostsPageNumber(1);
-      postsCursorStackRef.current = [null];
-      postsCursorIndexRef.current = 0;
-      nextPostsCursorRef.current = null;
-      firestorePostsRef.current = null;
-      postAnalysesRef.current = new Map();
-      setLiveDailyStats([]);
-      setLiveMonthlyStats([]);
-      setPages([]);
-      setLegacyPosts([]);
+  const loadSavedReportDetailFromApi = useCallback(async (id: string, retry = false) => {
+    savedReportDetailRequestIdRef.current += 1;
+    savedReportDetailAbortRef.current?.abort();
+    const requestId = savedReportDetailRequestIdRef.current;
+    const cached = retry ? undefined : savedReportDetailCacheRef.current.get(id);
+    if (cached) {
+      setSavedReportDetail(cached);
+      setSavedReportDetailError(null);
+      setIsSavedReportDetailLoading(false);
       return;
     }
-    postsCursorStackRef.current = [null];
-    postsCursorIndexRef.current = 0;
-    nextPostsCursorRef.current = null;
-    setPostsPageNumber(1);
-    void loadFromFirestore(settings.enableMemoryCache);
-  }, [firebaseConfigured, settings.enableMemoryCache, loadFromFirestore]);
+
+    const controller = new AbortController();
+    savedReportDetailAbortRef.current = controller;
+    setSavedReportDetailId(id);
+    setSavedReportDetail(null);
+    setSavedReportDetailError(null);
+    setIsSavedReportDetailLoading(true);
+
+    try {
+      const response = await getSavedReportDetail(id, { signal: controller.signal });
+      if (!isMountedRef.current || requestId !== savedReportDetailRequestIdRef.current) return;
+      const mapped = mapSavedReportDetailApiToViewModel(response);
+      if (mapped.id !== id) throw new Error('Saved report detail API returned a different report id.');
+      savedReportDetailCacheRef.current.set(id, mapped);
+      setSavedReportDetail(mapped);
+      setSavedReportDetailError(null);
+    } catch (error) {
+      if (!isMountedRef.current || requestId !== savedReportDetailRequestIdRef.current) return;
+      if (error instanceof ApiClientError && error.kind === 'aborted') return;
+      setSavedReportDetail(null);
+      setSavedReportDetailError(error instanceof Error ? error.message : 'ไม่สามารถโหลดรายละเอียดรายงานจาก Backend API ได้');
+    } finally {
+      if (isMountedRef.current && requestId === savedReportDetailRequestIdRef.current) {
+        setIsSavedReportDetailLoading(false);
+      }
+    }
+  }, []);
+
+  const handleViewSavedReport = useCallback((id: string) => {
+    void loadSavedReportDetailFromApi(id);
+  }, [loadSavedReportDetailFromApi]);
+
+  const retrySavedReportDetail = useCallback(() => {
+    if (savedReportDetailId) void loadSavedReportDetailFromApi(savedReportDetailId, true);
+  }, [loadSavedReportDetailFromApi, savedReportDetailId]);
+
+  const closeSavedReportDetail = useCallback(() => {
+    savedReportDetailRequestIdRef.current += 1;
+    savedReportDetailAbortRef.current?.abort();
+    setSavedReportDetailId(null);
+    setSavedReportDetail(null);
+    setSavedReportDetailError(null);
+    setIsSavedReportDetailLoading(false);
+  }, []);
 
   useEffect(() => {
     if (activeMenu === 'posts') void loadCategoriesFromApi();
@@ -709,30 +548,74 @@ export default function App() {
     if (activeMenu === 'reports') return;
     reportsApiRequestIdRef.current += 1;
     reportsApiAbortRef.current?.abort();
+    savedReportsRequestIdRef.current += 1;
+    savedReportsAbortRef.current?.abort();
+    savedReportDetailRequestIdRef.current += 1;
+    savedReportDetailAbortRef.current?.abort();
+    setIsSavedReportsLoading(false);
+    setIsSavedReportDetailLoading(false);
   }, [activeMenu]);
 
-  const uniquePostCount = useMemo(
-    () => deduplicatePostsByPostId(legacyPosts).uniquePosts.length,
-    [legacyPosts]
-  );
+  const backendApiStatus = useMemo<BackendApiStatus>(() => {
+    if (activeMenu === 'dashboard') {
+      if (isDashboardApiLoading) return 'loading';
+      if (dashboardApiError) return 'error';
+      if (dashboardApiData) return 'ready';
+      return 'idle';
+    }
+    if (activeMenu === 'posts') {
+      if (isApiPostsLoading) return 'loading';
+      if (apiPostsError) return 'error';
+      if (isUsingLiveApi) return 'ready';
+      return 'idle';
+    }
+    if (activeMenu === 'topics') {
+      if (isTopicsApiLoading) return 'loading';
+      if (topicsApiError) return 'error';
+      if (topicsApiData) return 'ready';
+      return 'idle';
+    }
+    if (activeMenu === 'reports') {
+      if (isReportsApiLoading) return 'loading';
+      if (reportsApiError) return 'error';
+      if (reportsApiData) return 'ready';
+      return 'idle';
+    }
+    return 'idle';
+  }, [
+    activeMenu,
+    isDashboardApiLoading,
+    dashboardApiError,
+    dashboardApiData,
+    isApiPostsLoading,
+    apiPostsError,
+    isUsingLiveApi,
+    isTopicsApiLoading,
+    topicsApiError,
+    topicsApiData,
+    isReportsApiLoading,
+    reportsApiError,
+    reportsApiData,
+  ]);
 
-  const dailyStats = useMemo(
-    () => liveDailyStats,
-    [liveDailyStats]
-  );
+  const dataSourceMode =
+    dashboardApiData || topicsApiData || reportsApiData || savedReportsApiData || isUsingLiveApi
+      ? 'postgresql_api'
+      : 'unavailable';
 
-  const monthlyStats = useMemo(
-    () => liveMonthlyStats,
-    [liveMonthlyStats]
-  );
-
-  const latestSyncAt = useMemo(() => {
-    const timestamps = pages
-      .map((p) => p.lastSyncAt)
-      .filter((t): t is string => Boolean(t))
-      .sort((a, b) => b.localeCompare(a));
-    return timestamps[0] ?? null;
-  }, [pages]);
+  const totalPostsCount =
+    activeMenu === 'posts'
+      ? apiPosts.length
+      : activeMenu === 'topics'
+        ? topicsApiData?.totalPosts ?? 0
+        : activeMenu === 'reports'
+          ? reportsApiData?.preview.overview.totalPosts ?? 0
+          : activeMenu === 'dashboard'
+            ? dashboardApiData?.overview.totalPosts ?? 0
+            : dashboardApiData?.overview.totalPosts ??
+              topicsApiData?.totalPosts ??
+              reportsApiData?.preview.overview.totalPosts ??
+              0;
 
   const handleOpenPostsWithFilter = (postType: PostType | 'all' = 'all') => {
     setPostsInitialTypeFilter(postType);
@@ -744,23 +627,10 @@ export default function App() {
     setActiveMenu('posts');
   };
 
-  const retryCurrentPosts = () => {
-    const cursor = postsCursorStackRef.current[postsCursorIndexRef.current] ?? null;
-    void loadPostsFromFirestore(false, cursor);
-  };
-
-  const handleSaveSettings = (next: SystemSettings) => {
-    setSettings(next);
-    if (!next.enableMemoryCache) {
-      clearFirestoreMemoryCache();
-      clearStatsMemoryCache();
-    }
-  };
-
   return (
     <div
       className="min-h-screen flex bg-[#F8FAFC] text-slate-900"
-      data-source-mode={isUsingLiveFirestore ? 'firebase_firestore' : 'unavailable'}
+      data-source-mode={dataSourceMode}
     >
       <Sidebar
         activeMenu={activeMenu}
@@ -772,7 +642,7 @@ export default function App() {
         }}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
-        totalPostsCount={activeMenu === 'posts' ? apiPosts.length : uniquePostCount}
+        totalPostsCount={totalPostsCount}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -780,9 +650,7 @@ export default function App() {
           activeMenu={activeMenu}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onNavigate={setActiveMenu}
-          isUsingLiveFirestore={isUsingLiveFirestore}
-          isPostsLoading={isPostsLoading}
-          postsError={postsError}
+          backendApiStatus={backendApiStatus}
         />
 
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1380px] w-full mx-auto">
@@ -805,19 +673,16 @@ export default function App() {
               </button>
             )}
             <DashboardView
-              posts={legacyPosts}
-              dailyStats={dailyStats}
-              monthlyStats={monthlyStats}
-              categories={categories}
+              data={dashboardApiData}
+              isLoading={isDashboardApiLoading}
+              error={dashboardApiError}
+              onRetry={retryDashboardApi}
               filters={dashboardFilters}
               onChangeFilters={setDashboardFilters}
               onResetFilters={() => setDashboardFilters(DEFAULT_DASHBOARD_FILTERS)}
               onOpenPostsWithFilter={handleOpenPostsWithFilter}
-              isStatsLoading={isStatsLoading}
-              statsError={statsError}
-              onRetryStats={retryDashboardStats}
-              statsStartDate={DEFAULT_DASHBOARD_FILTERS.startDate}
-              statsEndDate={DEFAULT_DASHBOARD_FILTERS.endDate}
+              minDate={DEFAULT_DASHBOARD_FILTERS.startDate}
+              maxDate={DEFAULT_DASHBOARD_FILTERS.endDate}
             />
             </div>
           )}
@@ -826,7 +691,6 @@ export default function App() {
             <PostsView
               key={`posts-${postsInitialTypeFilter}`}
               posts={apiPosts}
-              pages={pages}
               categories={apiCategories}
               isCategoriesLoading={isApiCategoriesLoading}
               categoriesError={apiCategoriesError}
@@ -849,75 +713,67 @@ export default function App() {
             <div
               data-topics-api-state={isTopicsApiLoading ? 'loading' : topicsApiError ? 'error' : topicsApiData ? 'ready' : 'idle'}
             >
-              <div className="sr-only" aria-live="polite" aria-atomic="true">
-                {isTopicsApiLoading && 'กำลังเตรียมข้อมูล Topics API'}
-                {topicsApiError && `โหลด Topics API ไม่สำเร็จ: ${topicsApiError}`}
-              </div>
-              {topicsApiError && (
-                <button
-                  type="button"
-                  onClick={retryTopicsApi}
-                  className="sr-only focus:not-sr-only focus:fixed focus:bottom-4 focus:right-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-blue-700 focus:shadow-lg"
-                >
-                  ลองโหลด Topics API อีกครั้ง
-                </button>
-              )}
               <TopicsView
-                posts={legacyPosts}
-                pages={pages}
-                categories={categories}
-                isAnalysisLoading={isAnalysisLoading}
-                analysisError={analysisError}
-                onRetryAnalyses={retryPostAnalyses}
-                isPostsLoading={isPostsLoading}
-                postsError={postsError}
-                onRetryPosts={retryCurrentPosts}
+                data={topicsApiData}
+                isLoading={isTopicsApiLoading}
+                error={topicsApiError}
+                onRetry={retryTopicsApi}
+                onPageChange={handleTopicsPageChange}
               />
             </div>
           )}
 
           {activeMenu === 'reports' && (
             <div
-              data-reports-api-state={isReportsApiLoading ? 'loading' : reportsApiError ? 'error' : reportsApiData ? 'ready' : 'idle'}
+              data-reports-api-state={
+                isReportsApiLoading || isSavedReportsLoading
+                  ? 'loading'
+                  : reportsApiError || savedReportsError
+                    ? 'error'
+                    : reportsApiData || savedReportsApiData
+                      ? 'ready'
+                      : 'idle'
+              }
             >
               <div className="sr-only" aria-live="polite" aria-atomic="true">
                 {isReportsApiLoading && 'กำลังเตรียมข้อมูล Reports API'}
                 {reportsApiError && `โหลด Reports API ไม่สำเร็จ: ${reportsApiError}`}
+                {savedReportsError && `โหลดรายการรายงานไม่สำเร็จ: ${savedReportsError}`}
               </div>
-              {reportsApiError && (
+              {(reportsApiError || savedReportsError) && (
                 <button
                   type="button"
-                  onClick={retryReportsApi}
+                  onClick={() => {
+                    if (reportsApiError) retryReportsApi();
+                    if (savedReportsError) retrySavedReportsApi();
+                  }}
                   className="sr-only focus:not-sr-only focus:fixed focus:bottom-4 focus:right-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-blue-700 focus:shadow-lg"
                 >
                   ลองโหลด Reports API อีกครั้ง
                 </button>
               )}
               <ReportsView
-                posts={legacyPosts}
-                pages={pages}
-                reportsHistory={reportsHistory}
-                dailyStats={dailyStats}
-                monthlyStats={monthlyStats}
-                statsError={statsError}
-                isStatsLoading={isStatsLoading}
-                onRetryStats={retryDashboardStats}
-                statsStartDate={DEFAULT_DASHBOARD_FILTERS.startDate}
-                statsEndDate={DEFAULT_DASHBOARD_FILTERS.endDate}
+                data={reportsApiData}
+                isLoading={isReportsApiLoading}
+                error={reportsApiError}
+                onRetry={retryReportsApi}
                 onPreviewQueryChange={handleReportsPreviewQueryChange}
+                savedReports={savedReportsApiData}
+                isSavedReportsLoading={isSavedReportsLoading}
+                savedReportsError={savedReportsError}
+                onRetrySavedReports={retrySavedReportsApi}
+                onSavedReportsFiltersChange={handleSavedReportsFiltersChange}
+                savedReportDetail={savedReportDetail}
+                isSavedReportDetailLoading={isSavedReportDetailLoading}
+                savedReportDetailError={savedReportDetailError}
+                onViewSavedReport={handleViewSavedReport}
+                onRetrySavedReportDetail={retrySavedReportDetail}
+                onCloseSavedReportDetail={closeSavedReportDetail}
               />
             </div>
           )}
 
-          {activeMenu === 'settings' && (
-            <SettingsView
-              settings={settings}
-              onSaveSettings={handleSaveSettings}
-              displayedPostsCount={uniquePostCount}
-              lastSyncAt={latestSyncAt}
-              isUsingLiveFirestore={isUsingLiveFirestore}
-            />
-          )}
+          {activeMenu === 'settings' && <SettingsView />}
         </main>
       </div>
     </div>

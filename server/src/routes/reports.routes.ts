@@ -1,25 +1,27 @@
 import { Router, Request, Response } from 'express';
 import { env } from '../config/env.js';
 import { pool } from '../db/pool.js';
+import {
+  REPORT_TYPES,
+  SAVED_REPORT_STATUSES,
+  SAVED_REPORTS_DEFAULT_LIMIT,
+  SAVED_REPORTS_MAX_LIMIT,
+  formatSavedReportDetail,
+  formatSavedReportsResponse,
+  serializeReportPreview,
+  type DateRange,
+  type ReportPreviewQueryRow,
+  type ReportType,
+  type SavedReportDetailQueryRow,
+  type SavedReportsFilters,
+  type SavedReportsQueryRow,
+  type SavedReportStatus,
+} from './reportsPayload.js';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const REPORT_TYPES = new Set(['daily', 'weekly', 'monthly']);
-const POST_TYPES = new Set(['text', 'photo', 'video', 'reels', 'link', 'shared', 'unknown']);
-const POST_LIST_LIMIT = 50;
+const MAX_PAGE_NUMBER = 1_000_000;
+const REPORT_LIST_LIMIT = 50;
 const TIME_ZONE = 'Asia/Bangkok';
-
-type ReportType = 'daily' | 'weekly' | 'monthly';
-type DateRange = { startDate: string; endDate: string };
-type QueryResult = {
-  total_posts: string;
-  daily_stats: Array<Record<string, unknown>>;
-  monthly_stats: Array<Record<string, unknown>>;
-  post_type_breakdown: Array<Record<string, unknown>>;
-  category_breakdown: Array<Record<string, unknown>>;
-  workload: Record<string, unknown>;
-  previous_month_posts: string | null;
-  preview_posts: Array<Record<string, unknown>>;
-};
 
 export const reportsRouter = Router();
 
@@ -126,20 +128,94 @@ function parseReportFilters(req: Request, res: Response): { reportType: ReportTy
   return { reportType, range };
 }
 
-function countAsNumber(value: unknown): number {
-  if (typeof value !== 'string' || !/^\d+$/.test(value)) throw new Error('Invalid aggregate value');
-  const parsed = BigInt(value);
-  if (parsed > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Aggregate exceeds JSON safe integer range');
-  return Number(parsed);
+function parsePositiveInteger(raw: string, field: string, max: number): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1 || value > max) return null;
+  return value;
 }
 
-function countMap(value: unknown): Record<string, number> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).map(([key, count]) => [key, countAsNumber(count)]));
-}
+const SAVED_REPORTS_ALLOWED_QUERY_KEYS = ['reportType', 'startDate', 'endDate', 'status', 'page', 'limit'];
 
-function normalizePostType(value: unknown): string {
-  return typeof value === 'string' && POST_TYPES.has(value) ? value : 'unknown';
+function parseSavedReportsFilters(req: Request, res: Response): SavedReportsFilters | null {
+  if (Object.keys(req.query).some((key) => !SAVED_REPORTS_ALLOWED_QUERY_KEYS.includes(key))) {
+    badRequest(res, 'Only reportType, startDate, endDate, status, page, and limit query parameters are supported.');
+    return null;
+  }
+
+  const typeValue = queryValue(req, 'reportType');
+  const startDate = queryValue(req, 'startDate');
+  const endDate = queryValue(req, 'endDate');
+  const statusValue = queryValue(req, 'status');
+  const pageValue = queryValue(req, 'page');
+  const limitValue = queryValue(req, 'limit');
+  if (
+    typeValue === null ||
+    startDate === null ||
+    endDate === null ||
+    statusValue === null ||
+    pageValue === null ||
+    limitValue === null
+  ) {
+    badRequest(res, 'Query parameters must have a single value.');
+    return null;
+  }
+
+  let reportType: ReportType | null = null;
+  if (typeValue !== undefined) {
+    if (!REPORT_TYPES.has(typeValue)) {
+      badRequest(res, 'reportType must be daily, weekly, or monthly.');
+      return null;
+    }
+    reportType = typeValue as ReportType;
+  }
+
+  if ((startDate !== undefined && !isValidDate(startDate)) || (endDate !== undefined && !isValidDate(endDate))) {
+    badRequest(res, 'Dates must be valid YYYY-MM-DD values.');
+    return null;
+  }
+  if (startDate !== undefined && endDate !== undefined && startDate > endDate) {
+    badRequest(res, 'startDate must not be after endDate.');
+    return null;
+  }
+
+  let status: SavedReportStatus | null = null;
+  if (statusValue !== undefined) {
+    if (!SAVED_REPORT_STATUSES.has(statusValue)) {
+      badRequest(res, 'status must be snapshot_available or snapshot_missing.');
+      return null;
+    }
+    status = statusValue as SavedReportStatus;
+  }
+
+  let page = 1;
+  if (pageValue !== undefined) {
+    const parsed = parsePositiveInteger(pageValue, 'page', MAX_PAGE_NUMBER);
+    if (parsed === null) {
+      badRequest(res, `page must be an integer between 1 and ${MAX_PAGE_NUMBER}.`);
+      return null;
+    }
+    page = parsed;
+  }
+
+  let limit = SAVED_REPORTS_DEFAULT_LIMIT;
+  if (limitValue !== undefined) {
+    const parsed = parsePositiveInteger(limitValue, 'limit', SAVED_REPORTS_MAX_LIMIT);
+    if (parsed === null) {
+      badRequest(res, `limit must be an integer between 1 and ${SAVED_REPORTS_MAX_LIMIT}.`);
+      return null;
+    }
+    limit = parsed;
+  }
+
+  return {
+    reportType,
+    startDate: startDate ?? null,
+    endDate: endDate ?? null,
+    status,
+    page,
+    limit,
+  };
 }
 
 const REPORT_QUERY = `
@@ -152,6 +228,7 @@ WITH scoped_posts AS MATERIALIZED (
     p.post_type,
     p.permalink_url,
     p.media_url,
+    CASE WHEN p.media_url IS NULL OR p.media_url = '' THEN 0 ELSE 1 END AS media_count,
     p.like_count,
     p.share_count,
     p.comment_count,
@@ -261,6 +338,7 @@ SELECT
     'postId', facebook_post_id,
     'message', message,
     'postType', post_type,
+    'mediaCount', media_count,
     'imageUrl', media_url,
     'permalinkUrl', permalink_url,
     'createdTime', created_time,
@@ -272,89 +350,69 @@ SELECT
     'aiSummary', summary,
     'keywords', keywords,
     'analysisStatus', analysis_status
-  ) ORDER BY created_time DESC, id DESC) FROM numbered_posts WHERE row_num <= ${POST_LIST_LIMIT}), '[]'::jsonb) AS preview_posts;
+  ) ORDER BY created_time DESC, id DESC) FROM numbered_posts WHERE row_num <= $8::int), '[]'::jsonb) AS preview_posts;
 `;
 
-function serializeResult(row: QueryResult, reportType: ReportType, range: DateRange, page: { external_page_id: string; name: string }) {
-  const totalPosts = countAsNumber(row.total_posts);
-  const spanDays = Math.floor((Date.parse(`${range.endDate}T00:00:00Z`) - Date.parse(`${range.startDate}T00:00:00Z`)) / 86_400_000) + 1;
-  const dailyStats = row.daily_stats.map((stat) => ({
-    date: String(stat.date),
-    pageId: page.external_page_id,
-    totalPosts: countAsNumber(stat.totalPosts),
-    outsideOfficePosts: countAsNumber(stat.outsideOfficePosts),
-    weekendPosts: countAsNumber(stat.weekendPosts),
-    holidayPosts: countAsNumber(stat.holidayPosts),
-    normalWorkdayPosts: countAsNumber(stat.normalWorkdayPosts),
-    postTypeSummary: countMap(stat.postTypeSummary),
-    categorySummary: countMap(stat.categorySummary),
-  }));
-  const monthlyStats = row.monthly_stats.map((stat) => ({
-    month: String(stat.month),
-    pageId: page.external_page_id,
-    totalPosts: countAsNumber(stat.totalPosts),
-    outsideOfficePosts: countAsNumber(stat.outsideOfficePosts),
-    weekendPosts: countAsNumber(stat.weekendPosts),
-    holidayPosts: countAsNumber(stat.holidayPosts),
-    normalWorkdayPosts: countAsNumber(stat.normalWorkdayPosts),
-    postTypeSummary: countMap(stat.postTypeSummary),
-    categorySummary: countMap(stat.categorySummary),
-  }));
-  const previousMonthPosts = row.previous_month_posts === null ? null : countAsNumber(row.previous_month_posts);
+const SAVED_REPORTS_QUERY = `
+WITH filtered AS (
+  SELECT
+    r.id,
+    r.title,
+    r.report_type,
+    r.start_date,
+    r.end_date,
+    r.generated_at,
+    (r.result_snapshot IS NOT NULL) AS has_snapshot
+  FROM public.reports r
+  WHERE ($1::text IS NULL OR r.report_type = $1::text)
+    AND ($2::date IS NULL OR r.end_date >= $2::date)
+    AND ($3::date IS NULL OR r.start_date <= $3::date)
+    AND (
+      $4::text IS NULL
+      OR ($4::text = 'snapshot_available' AND r.result_snapshot IS NOT NULL)
+      OR ($4::text = 'snapshot_missing' AND r.result_snapshot IS NULL)
+    )
+)
+SELECT
+  (SELECT count(*)::text FROM public.reports) AS total_reports,
+  (SELECT count(*)::text FROM public.reports WHERE result_snapshot IS NOT NULL) AS with_snapshot,
+  (SELECT count(*)::text FROM public.reports WHERE result_snapshot IS NULL) AS without_snapshot,
+  (SELECT count(*)::text FROM filtered) AS filtered_total,
+  COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'id', p.id::text,
+      'title', p.title,
+      'reportType', p.report_type,
+      'startDate', p.start_date::text,
+      'endDate', p.end_date::text,
+      'generatedAt', to_char(p.generated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'hasSnapshot', p.has_snapshot,
+      'status', CASE WHEN p.has_snapshot THEN 'snapshot_available' ELSE 'snapshot_missing' END
+    ) ORDER BY p.generated_at DESC, p.id DESC)
+    FROM (
+      SELECT f.*
+      FROM filtered f
+      ORDER BY f.generated_at DESC, f.id DESC
+      LIMIT $6::int OFFSET $5::int
+    ) p
+  ), '[]'::jsonb) AS items;
+`;
 
-  return {
-    preview: {
-      reportType,
-      page: { pageId: page.external_page_id, name: page.name },
-      dateRange: { ...range, timeZone: TIME_ZONE, interval: '[startDate, endDate + 1 day)' },
-      overview: { totalPosts, averagePostsPerDay: Number((totalPosts / spanDays).toFixed(2)), spanDays },
-      dailyStats,
-      monthlyStats,
-      postTypeBreakdown: row.post_type_breakdown.map((item) => ({ type: normalizePostType(item.type), count: countAsNumber(item.count) })),
-      categoryBreakdown: row.category_breakdown.map((item) => ({
-        categoryId: typeof item.categoryId === 'string' ? item.categoryId : null,
-        name: item.name,
-        count: countAsNumber(item.count),
-      })),
-      workload: {
-        outsideOfficePosts: countAsNumber(row.workload.outside_office_posts),
-        weekendPosts: countAsNumber(row.workload.weekend_posts),
-        holidayPosts: countAsNumber(row.workload.holiday_posts),
-        normalWorkdayPosts: countAsNumber(row.workload.normal_workday_posts),
-      },
-      peakDay: dailyStats.reduce<{ date: string; totalPosts: number } | null>((peak, stat) => {
-        const current = { date: String(stat.date), totalPosts: Number(stat.totalPosts) };
-        return !peak || current.totalPosts > peak.totalPosts ? current : peak;
-      }, null),
-      previousMonthComparison: reportType === 'monthly' ? {
-        month: previousMonthStart(range.startDate).slice(0, 7),
-        totalPosts: previousMonthPosts ?? 0,
-        difference: totalPosts - (previousMonthPosts ?? 0),
-        percentageChange: previousMonthPosts && previousMonthPosts > 0
-          ? Number((((totalPosts - previousMonthPosts) / previousMonthPosts) * 100).toFixed(1))
-          : null,
-      } : null,
-      posts: row.preview_posts.map((post) => ({
-        ...post,
-        pageId: page.external_page_id,
-        postType: normalizePostType(post.postType),
-        likeCount: post.likeCount === null ? null : Number(post.likeCount),
-        shareCount: post.shareCount === null ? null : Number(post.shareCount),
-        commentCount: post.commentCount === null ? null : Number(post.commentCount),
-        keywords: Array.isArray(post.keywords) ? post.keywords : [],
-      })),
-    },
-    meta: {
-      source: 'postgresql',
-      previewOnly: true,
-      snapshotSaved: false,
-      historyIncluded: false,
-      postListLimit: POST_LIST_LIMIT,
-      postListCount: row.preview_posts.length,
-      postListTruncated: totalPosts > POST_LIST_LIMIT,
-    },
-  };
-}
+const SAVED_REPORT_DETAIL_QUERY = `
+SELECT
+  r.id::text AS id,
+  r.title,
+  r.report_type,
+  r.start_date::text AS start_date,
+  r.end_date::text AS end_date,
+  r.filters,
+  r.result_snapshot AS snapshot,
+  (r.result_snapshot IS NOT NULL) AS has_snapshot,
+  to_char(r.generated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS generated_at
+FROM public.reports r
+WHERE r.id::text = $1
+LIMIT 1;
+`;
 
 reportsRouter.get('/', async (req, res) => {
   const filters = parseReportFilters(req, res);
@@ -385,7 +443,7 @@ reportsRouter.get('/', async (req, res) => {
     }
 
     const previousStart = filters.reportType === 'monthly' ? previousMonthStart(filters.range.startDate) : filters.range.startDate;
-    const queryResult = await client.query<QueryResult>(REPORT_QUERY, [
+    const queryResult = await client.query<ReportPreviewQueryRow>(REPORT_QUERY, [
       page.id,
       previousStart,
       addDays(filters.range.endDate, 1),
@@ -393,12 +451,59 @@ reportsRouter.get('/', async (req, res) => {
       filters.range.endDate,
       filters.reportType === 'monthly',
       previousStart,
+      REPORT_LIST_LIMIT,
     ]);
 
-    res.status(200).json({ success: true, data: serializeResult(queryResult.rows[0], filters.reportType, filters.range, page) });
+    res.status(200).json({
+      success: true,
+      data: serializeReportPreview(queryResult.rows[0], filters.reportType, filters.range, page),
+    });
   } catch {
     res.status(503).json({ success: false, error: { code: 'DATABASE_UNAVAILABLE', message: 'Report data is temporarily unavailable.' } });
   } finally {
     client.release();
+  }
+});
+
+reportsRouter.get('/saved', async (req, res) => {
+  const filters = parseSavedReportsFilters(req, res);
+  if (!filters) return;
+
+  try {
+    const offset = (filters.page - 1) * filters.limit;
+    const queryResult = await pool.query<SavedReportsQueryRow>(SAVED_REPORTS_QUERY, [
+      filters.reportType,
+      filters.startDate,
+      filters.endDate,
+      filters.status,
+      offset,
+      filters.limit,
+    ]);
+    res.status(200).json({
+      success: true,
+      ...formatSavedReportsResponse(queryResult.rows[0], filters),
+    });
+  } catch {
+    res.status(503).json({ success: false, error: { code: 'DATABASE_UNAVAILABLE', message: 'Saved report data is temporarily unavailable.' } });
+  }
+});
+
+reportsRouter.get('/saved/:id', async (req, res) => {
+  const rawId = req.params.id;
+  if (typeof rawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(rawId)) {
+    badRequest(res, 'Report id must be a valid identifier.');
+    return;
+  }
+
+  try {
+    const queryResult = await pool.query<SavedReportDetailQueryRow>(SAVED_REPORT_DETAIL_QUERY, [rawId]);
+    const row = queryResult.rows[0];
+    if (!row) {
+      res.status(404).json({ success: false, error: { code: 'REPORT_NOT_FOUND', message: 'Saved report was not found.' } });
+      return;
+    }
+    res.status(200).json({ success: true, data: formatSavedReportDetail(row) });
+  } catch {
+    res.status(503).json({ success: false, error: { code: 'DATABASE_UNAVAILABLE', message: 'Saved report data is temporarily unavailable.' } });
   }
 });

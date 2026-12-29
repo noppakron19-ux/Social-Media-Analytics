@@ -4,7 +4,6 @@ import {
   deleteDoc,
   doc,
   documentId,
-  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -27,7 +26,6 @@ import {
 import {
   CursorPageRequest,
   CursorPageResponse,
-  FirebaseUsageStatus,
   FIRESTORE_COLLECTIONS,
   FirestoreCategoryDoc,
   FirestoreDailyStatsDoc,
@@ -40,9 +38,7 @@ import {
 } from '../types/firestore';
 import {
   getFirestoreDb,
-  getPublicFirebaseConfig,
   handleFirestoreError,
-  hasFirebaseConfig,
   OperationType,
 } from './firebase';
 
@@ -91,19 +87,6 @@ export function invalidateAnalyticsCaches(): void {
   clearFirestoreMemoryCache('pages:');
   clearFirestoreMemoryCache('categories:');
   clearFirestoreMemoryCache('post_analysis:');
-}
-
-export function getFirestoreCacheStats(): { activeEntries: number } {
-  const now = Date.now();
-  let activeEntries = 0;
-  for (const [key, entry] of memoryCache.entries()) {
-    if (now > entry.expiresAt) {
-      memoryCache.delete(key);
-    } else {
-      activeEntries += 1;
-    }
-  }
-  return { activeEntries };
 }
 
 function clampString(value: string | undefined | null, maxLen: number): string {
@@ -791,96 +774,4 @@ export function buildRetentionCleanupPlan(
     )} (เกิน ${syncLogRetentionDays} วัน)`,
     summaryPolicy: 'เก็บ daily_stats และ monthly_stats ระยะยาวเพื่อประหยัด Reads ของ Dashboard',
   };
-}
-
-/**
- * Reads genuine Firestore usage counts using low-cost getCountFromServer() aggregation
- * ONLY when Firebase is configured & authenticated. Never fabricates usage metrics.
- */
-export async function checkFirebaseUsageStatus(): Promise<FirebaseUsageStatus> {
-  const checkedAt = new Date().toISOString();
-  const isConfigured = hasFirebaseConfig();
-  const cfg = getPublicFirebaseConfig();
-  const db = getFirestoreDb();
-
-  if (!isConfigured || !cfg || !db) {
-    return {
-      isConnected: false,
-      isAuthConfigured: false,
-      dataSourceMode: 'unavailable',
-      planTarget: 'Spark Plan (Free)',
-      projectId: null,
-      lastCheckedAt: checkedAt,
-      storedDocumentsCount: null,
-      totalPostsInFirestore: null,
-      connectedPagesInFirestore: null,
-      lastFirestoreSyncAt: null,
-      reasonIfUnavailable:
-        'ยังไม่ได้ตั้งค่า Firebase Credentials — ไม่มีข้อมูล Firestore ให้แสดง',
-    };
-  }
-
-  try {
-    const [
-      postsCountSnap,
-      pagesCountSnap,
-      analysisCountSnap,
-      dailyCountSnap,
-      monthlyCountSnap,
-      latestSyncSnap,
-    ] = await Promise.all([
-      getCountFromServer(collection(db, FIRESTORE_COLLECTIONS.POSTS)),
-      getCountFromServer(collection(db, FIRESTORE_COLLECTIONS.FACEBOOK_PAGES)),
-      getCountFromServer(collection(db, FIRESTORE_COLLECTIONS.POST_ANALYSIS)),
-      getCountFromServer(collection(db, FIRESTORE_COLLECTIONS.DAILY_STATS)),
-      getCountFromServer(collection(db, FIRESTORE_COLLECTIONS.MONTHLY_STATS)),
-      getDocs(
-        query(
-          collection(db, FIRESTORE_COLLECTIONS.SYNC_LOGS),
-          orderBy('syncedAt', 'desc'),
-          limit(1)
-        )
-      ),
-    ]);
-
-    const totalPosts = postsCountSnap.data().count;
-    const totalPages = pagesCountSnap.data().count;
-    const totalAnalyses = analysisCountSnap.data().count;
-    const totalDaily = dailyCountSnap.data().count;
-    const totalMonthly = monthlyCountSnap.data().count;
-    const latestSync = latestSyncSnap.docs[0]?.data()?.syncedAt as
-      | string
-      | undefined;
-
-    return {
-      isConnected: true,
-      isAuthConfigured: false,
-      dataSourceMode: 'firebase_firestore',
-      planTarget: 'Spark Plan (Free)',
-      projectId: cfg.projectId,
-      lastCheckedAt: checkedAt,
-      storedDocumentsCount:
-        totalPosts + totalPages + totalAnalyses + totalDaily + totalMonthly,
-      totalPostsInFirestore: totalPosts,
-      connectedPagesInFirestore: totalPages,
-      lastFirestoreSyncAt: latestSync ?? null,
-      reasonIfUnavailable: '',
-    };
-  } catch (err) {
-    const msg =
-      err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ Firestore ได้';
-    return {
-      isConnected: false,
-      isAuthConfigured: true,
-      dataSourceMode: 'unavailable',
-      planTarget: 'Spark Plan (Free)',
-      projectId: cfg.projectId,
-      lastCheckedAt: checkedAt,
-      storedDocumentsCount: null,
-      totalPostsInFirestore: null,
-      connectedPagesInFirestore: null,
-      lastFirestoreSyncAt: null,
-      reasonIfUnavailable: `เชื่อมต่อ Firestore (${cfg.projectId}) ไม่สำเร็จ: ${msg}`,
-    };
-  }
 }

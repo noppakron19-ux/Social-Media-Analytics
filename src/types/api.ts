@@ -35,6 +35,7 @@ export interface PostApiDto {
   id: string;
   postId: string;
   pageId: string;
+  pageName: string;
   message: string | null;
   postType: string | null;
   mediaCount: number;
@@ -135,9 +136,54 @@ export interface TopicsCategorySummaryDto {
   topKeywords: string[];
 }
 
+export interface TopicsOverviewDto {
+  totalPosts: number;
+  analyzedPosts: number;
+  pendingPosts: number;
+  failedPosts: number;
+  categoriesFound: number;
+}
+
+export interface TopicsTrendBucketDto {
+  totalPosts: number;
+  analyzedPosts: number;
+}
+
+export interface TopicsDailyTrendDto extends TopicsTrendBucketDto {
+  date: string;
+}
+
+export interface TopicsMonthTrendDto extends TopicsTrendBucketDto {
+  month: string;
+}
+
+export interface TopicsContentPostDto {
+  id: string;
+  postId: string;
+  messageExcerpt: string;
+  messageLength: number;
+  createdTime: string;
+  postType: string | null;
+  permalinkUrl: string | null;
+  categoryId: PostgreSqlUuid | null;
+  categoryName: string | null;
+  analysisStatus: AIAnalysisStatus;
+  analyzed: boolean;
+}
+
+export interface TopicsContentPaginationDto {
+  page: number;
+  limit: number;
+  totalItems: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+}
+
 export interface TopicsApiData {
   totalPosts: number;
   analyzedPosts: number;
+  overview: TopicsOverviewDto;
   categorySummary: TopicsCategorySummaryDto[];
   keywordsSummary: Array<{ keyword: string; postCount: number }>;
   analysisStatus: Record<string, number>;
@@ -145,12 +191,20 @@ export interface TopicsApiData {
     month: string;
     categories: Array<{ id: PostgreSqlUuid | null; name: string; count: number }>;
   }>;
+  dailyTrend: TopicsDailyTrendDto[];
+  contentMonthlyTrend: TopicsMonthTrendDto[];
+  contentPosts: {
+    items: TopicsContentPostDto[];
+    pagination: TopicsContentPaginationDto;
+  };
 }
 
 export interface TopicsQueryParams {
   startDate?: string;
   endDate?: string;
   categoryId?: PostgreSqlUuid;
+  page?: number;
+  limit?: number;
 }
 
 export interface TopicsApiResponse extends ApiSuccessEnvelope<TopicsApiData> {
@@ -158,6 +212,8 @@ export interface TopicsApiResponse extends ApiSuccessEnvelope<TopicsApiData> {
     startDate: string | null;
     endDate: string | null;
     categoryId: PostgreSqlUuid | null;
+    page: number;
+    limit: number;
     timeZone: 'Asia/Bangkok';
   };
 }
@@ -187,6 +243,7 @@ export interface ReportPreviewPostDto {
   pageId: string;
   message: string | null;
   postType: PostType;
+  mediaCount: number;
   imageUrl: string | null;
   permalinkUrl: string | null;
   createdTime: string;
@@ -242,3 +299,107 @@ export interface ReportsApiData {
 }
 
 export type ReportsApiResponse = ApiSuccessEnvelope<ReportsApiData>;
+
+export type SavedReportStatus = 'snapshot_available' | 'snapshot_missing';
+
+export interface SavedReportsQueryParams {
+  reportType?: ReportType;
+  startDate?: string;
+  endDate?: string;
+  status?: SavedReportStatus;
+  page?: number;
+  limit?: number;
+}
+
+export interface SavedReportSummaryDto {
+  id: string;
+  title: string | null;
+  reportType: ReportType;
+  startDate: string;
+  endDate: string;
+  generatedAt: string;
+  hasSnapshot: boolean;
+  status: SavedReportStatus;
+}
+
+export interface SavedReportsPaginationDto {
+  page: number;
+  limit: number;
+  totalItems: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+}
+
+export interface SavedReportsApiData {
+  items: SavedReportSummaryDto[];
+  pagination: SavedReportsPaginationDto;
+  overview: {
+    totalReports: number;
+    withSnapshot: number;
+    withoutSnapshot: number;
+  };
+}
+
+export interface SavedReportsApiResponse extends ApiSuccessEnvelope<SavedReportsApiData> {
+  meta: {
+    source: 'postgresql';
+    timeZone: 'Asia/Bangkok';
+    filters: {
+      reportType: ReportType | null;
+      startDate: string | null;
+      endDate: string | null;
+      status: SavedReportStatus | null;
+    };
+  };
+}
+
+export interface SavedReportDetailApiData {
+  id: string;
+  title: string | null;
+  reportType: ReportType;
+  startDate: string;
+  endDate: string;
+  generatedAt: string;
+  hasSnapshot: boolean;
+  status: SavedReportStatus;
+  filters: unknown;
+  snapshot: unknown;
+}
+
+export type SavedReportDetailApiResponse = ApiSuccessEnvelope<SavedReportDetailApiData>;
+
+export type ManualSyncJobStatus = 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
+export type ManualSyncStatus = 'idle' | ManualSyncJobStatus;
+export type ManualSyncBatchStatus = 'success' | 'partial' | 'failed' | 'already_running';
+
+export interface ManualSyncJobDto {
+  jobId: string;
+  status: ManualSyncJobStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  updatedAt: string;
+  batchesCompleted: number;
+  maxBatches: number;
+  pagesFetched: number;
+  fetchedCount: number;
+  insertedCount: number;
+  updatedCount: number;
+  failedCount: number;
+  lastSyncLogId: string | null;
+  lastBatchStatus: ManualSyncBatchStatus | null;
+  pauseRequested: boolean;
+  cancelRequested: boolean;
+  stopReason: string | null;
+  errorCode: string | null;
+  blockers: string[];
+  maxPagesPerBatch: number;
+  batchDelayMs: number;
+}
+
+export interface ManualSyncStatusData {
+  status: ManualSyncStatus;
+  job: ManualSyncJobDto | null;
+}
+
+export type ManualSyncStatusResponse = ApiSuccessEnvelope<ManualSyncStatusData>;

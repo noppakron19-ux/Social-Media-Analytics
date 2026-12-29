@@ -18,7 +18,6 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  FacebookPage,
   Post,
   PostsCategoryOption,
   PostType,
@@ -35,7 +34,6 @@ import {
 
 interface PostsViewProps {
   posts: Post[];
-  pages: FacebookPage[];
   categories: PostsCategoryOption[];
   isCategoriesLoading: boolean;
   categoriesError: string | null;
@@ -102,7 +100,6 @@ function PostThumbnail({ post }: { post: Post }) {
 
 export default function PostsView({
   posts,
-  pages,
   categories,
   isCategoriesLoading,
   categoriesError,
@@ -129,11 +126,6 @@ export default function PostsView({
   const [isFilterPending, setIsFilterPending] = useState(false);
   const [sortOrder, setSortOrder] = useState<SortOrder>('newest');
   const [activePost, setActivePost] = useState<Post | null>(null);
-
-  const pageNameMap = useMemo(
-    () => new Map(pages.map((p) => [p.pageId, p.pageName])),
-    [pages]
-  );
 
   const { uniquePosts } = useMemo(
     () => deduplicatePostsByPostId(posts),
@@ -438,7 +430,7 @@ export default function PostsView({
                     </td>
                     <td className="py-3.5 px-3 max-w-md">
                       <div className="text-xs font-semibold text-blue-700">
-                        {pageNameMap.get(post.pageId) ?? post.pageId}
+                        {post.pageName ?? post.pageId}
                       </div>
                       <p className="mt-1 text-sm text-slate-900 line-clamp-2 leading-relaxed">
                         {post.message}
@@ -568,7 +560,7 @@ export default function PostsView({
             <div className="p-6 space-y-6 flex-1">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                 <span className="font-semibold text-blue-700 text-sm">
-                  {pageNameMap.get(activePost.pageId) ?? activePost.pageId}
+                  {activePost.pageName ?? activePost.pageId}
                 </span>
                 <span className="font-mono text-[11px] text-slate-500">
                   Page ID: {activePost.pageId}

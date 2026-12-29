@@ -12,365 +12,712 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Tags } from 'lucide-react';
-import { Category, FacebookPage, Post } from '../types/analytics';
-import { deduplicatePostsByPostId, formatNumber } from '../services/postAnalyzer';
+import {
+  BarChart3,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  FileText,
+  Hash,
+  Info,
+  Layers,
+  Tags,
+} from 'lucide-react';
+import type { TopicsApiViewModel } from '../services/topicsApiMapper';
+import { formatNumber, formatThaiDate } from '../services/postAnalyzer';
 
 interface TopicsViewProps {
-  posts: Post[];
-  pages: FacebookPage[];
-  categories: Category[];
-  isAnalysisLoading: boolean;
-  analysisError: string | null;
-  onRetryAnalyses: () => void;
-  isPostsLoading: boolean;
-  postsError: string | null;
-  onRetryPosts: () => void;
+  data: TopicsApiViewModel | null;
+  isLoading: boolean;
+  error: string | null;
+  onRetry: () => void;
+  onPageChange: (page: number) => void;
+}
+
+const THAI_MONTHS = [
+  'ม.ค.',
+  'ก.พ.',
+  'มี.ค.',
+  'เม.ย.',
+  'พ.ค.',
+  'มิ.ย.',
+  'ก.ค.',
+  'ส.ค.',
+  'ก.ย.',
+  'ต.ค.',
+  'พ.ย.',
+  'ธ.ค.',
+];
+
+function formatMonthLabel(month: string): string {
+  const [year, monthIndex] = month.split('-').map(Number);
+  if (!year || !monthIndex || monthIndex < 1 || monthIndex > 12) return month;
+  return `${THAI_MONTHS[monthIndex - 1]} ${(year + 543).toString().slice(-2)}`;
+}
+
+function formatDayLabel(date: string): string {
+  const [, month, day] = date.split('-').map(Number);
+  if (!month || !day || month < 1 || month > 12) return date;
+  return `${day} ${THAI_MONTHS[month - 1]}`;
 }
 
 export default function TopicsView({
-  posts,
-  pages,
-  categories,
-  isAnalysisLoading,
-  analysisError,
-  onRetryAnalyses,
-  isPostsLoading,
-  postsError,
-  onRetryPosts,
+  data,
+  isLoading,
+  error,
+  onRetry,
+  onPageChange,
 }: TopicsViewProps) {
+  const distribution = useMemo(() => {
+    if (!data) return [];
+    return [...data.categorySummary]
+      .filter((category) => category.count > 0)
+      .sort((a, b) => b.count - a.count || a.categoryName.localeCompare(b.categoryName));
+  }, [data]);
 
-  const { uniquePosts } = useMemo(() => deduplicatePostsByPostId(posts), [posts]);
+  const topCategories = useMemo(() => distribution.slice(0, 5), [distribution]);
 
-  const scopedPosts = uniquePosts.filter((post) => post.analyzed);
+  const dailyTrend = useMemo(() => {
+    if (!data) return [];
+    return data.dailyTrend.map((bucket) => ({
+      ...bucket,
+      label: formatDayLabel(bucket.date),
+    }));
+  }, [data]);
 
-  // Category breakdown across all 10 categories
-  const categoryStats = useMemo(() => {
-    const total = scopedPosts.length;
+  const monthlyTrend = useMemo(() => {
+    if (!data) return [];
+    return data.contentMonthlyTrend.map((bucket) => ({
+      ...bucket,
+      label: formatMonthLabel(bucket.month),
+    }));
+  }, [data]);
 
-    return categories
-      .map((cat) => {
-        const catPosts = scopedPosts.filter((p) => p.category === cat.categoryName);
-        const count = catPosts.length;
-        const pct = total > 0 ? Number(((count / total) * 100).toFixed(1)) : 0;
-        const postsWithLikes = catPosts.filter((post) => typeof post.likeCount === 'number');
-        const avgLikes = postsWithLikes.length > 0
-          ? Math.round(postsWithLikes.reduce((sum, post) => sum + (post.likeCount ?? 0), 0) / postsWithLikes.length)
-          : null;
+  const keywords = data?.keywordsSummary ?? [];
+  const keywordMax = keywords.reduce((max, item) => Math.max(max, item.postCount), 0);
+  const categoryKeywords = useMemo(
+    () =>
+      (data?.categorySummary ?? []).filter((category) => category.topKeywords.length > 0),
+    [data]
+  );
 
-        // Top keywords inside this category
-        const kwFreq = new Map<string, number>();
-        for (const p of catPosts) {
-          for (const kw of p.keywords) {
-            kwFreq.set(kw, (kwFreq.get(kw) ?? 0) + 1);
-          }
-        }
-        const topKeywords = Array.from(kwFreq.entries())
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 3)
-          .map(([k]) => k);
-
-        return {
-          ...cat,
-          count,
-          percentage: pct,
-          avgLikes,
-          topKeywords,
-        };
-      })
-      .sort((a, b) => b.count - a.count);
-  }, [scopedPosts, categories]);
-
-  const topCategory = categoryStats[0];
-
-  // Top 5 categories monthly trend
-  const top5CategoryTrend = useMemo(() => {
-    const top5 = categoryStats.slice(0, 5);
-    const monthsSet = new Set<string>();
-    for (const p of scopedPosts) {
-      monthsSet.add(p.createdTime.slice(0, 7));
-    }
-    const sortedMonths = Array.from(monthsSet).sort();
-    const thaiMonths = [
-      'ม.ค.',
-      'ก.พ.',
-      'มี.ค.',
-      'เม.ย.',
-      'พ.ค.',
-      'มิ.ย.',
-      'ก.ค.',
-      'ส.ค.',
-      'ก.ย.',
-      'ต.ค.',
-      'พ.ย.',
-      'ธ.ค.',
-    ];
-
-    const rows = sortedMonths.map((ym) => {
-      const d = new Date(`${ym}-01T00:00:00`);
-      const label = `${thaiMonths[d.getMonth()]} ${(d.getFullYear() + 543)
-        .toString()
-        .slice(-2)}`;
-      const row: Record<string, string | number> = { month: label };
-      for (const cat of top5) {
-        row[cat.categoryName] = scopedPosts.filter(
-          (p) => p.createdTime.slice(0, 7) === ym && p.category === cat.categoryName
-        ).length;
-      }
-      return row;
-    });
-
-    return { top5, rows };
-  }, [scopedPosts, categoryStats]);
-
-  // Thai narrative summary derived directly from data
-  const narrativeThaiSummary = useMemo(() => {
-    if (scopedPosts.length === 0) {
-      return 'ยังไม่มีข้อมูลโพสต์ จึงไม่สามารถสรุปแนวโน้มหัวข้อได้';
-    }
-    const pageLabel = pages.length === 1 ? pages[0].pageName : 'ทุกเพจ';
-
-    const top3 = categoryStats
-      .filter((c) => c.count > 0)
-      .slice(0, 3)
-      .map((c) => `${c.categoryName} (${c.count} โพสต์ · ${c.percentage}%)`)
-      .join(', ');
-
-    const hasCompleteEngagement = scopedPosts.every(
-      (post) => typeof post.likeCount === 'number' && typeof post.shareCount === 'number' && typeof post.commentCount === 'number'
-    );
-    const totalEngagement = hasCompleteEngagement
-      ? scopedPosts.reduce((sum, post) => sum + post.likeCount! + post.shareCount! + post.commentCount!, 0)
-      : null;
-
-    return `จากการวิเคราะห์โพสต์จำนวน ${formatNumber(
-      scopedPosts.length
-    )} โพสต์ของ ${pageLabel} ที่มีผลวิเคราะห์จริง พบหมวดหมู่ที่มีจำนวนสูงสุด ได้แก่ ${top3 || '-'} ยอด Engagement รวม${totalEngagement === null ? ' ยังสรุปไม่ได้เนื่องจากข้อมูลจาก Meta ไม่ครบทุกโพสต์' : ` ${formatNumber(totalEngagement)} ครั้ง`}`;
-  }, [scopedPosts, pages, categoryStats]);
-
-  if (isPostsLoading) {
-    return <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 px-5 py-6 text-center text-sm text-blue-800">กำลังโหลด Posts จริงจาก Firestore...</div>;
-  }
-  if (postsError) {
-    return <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-6 text-center text-sm text-amber-900"><p>โหลด Posts จาก Firestore ไม่สำเร็จ: {postsError}</p><button type="button" onClick={onRetryPosts} className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-medium hover:bg-amber-100">ลองโหลด Posts อีกครั้ง</button></div>;
-  }
-  if (isAnalysisLoading) {
-    return <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 px-5 py-6 text-center text-sm text-blue-800">กำลังโหลดผลวิเคราะห์จาก Firestore...</div>;
-  }
-  if (analysisError) {
-    return <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-6 text-center text-sm text-amber-900"><p>โหลด post_analysis ไม่สำเร็จ: {analysisError}</p><button type="button" onClick={onRetryAnalyses} className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-medium hover:bg-amber-100">ลองโหลดผลวิเคราะห์อีกครั้ง</button></div>;
-  }
-  if (scopedPosts.length === 0) {
-    return <div role="status" className="rounded-xl border border-slate-200 bg-white px-5 py-10 text-center text-sm text-slate-600">ยังไม่มีโพสต์ที่มีผลวิเคราะห์จริงจาก Firestore ในหน้าที่โหลด</div>;
-  }
+  const isEmpty = data !== null && data.totalPosts === 0;
+  const viewState = isLoading
+    ? 'loading'
+    : error
+      ? 'error'
+      : !data
+        ? 'idle'
+        : isEmpty
+          ? 'empty'
+          : 'success';
 
   return (
-    <div className="space-y-6">
-      {/* Header Filter + Top Topic Spotlight + Thai Narrative Summary */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+    <div className="space-y-6" data-topics-view-state={viewState}>
+      <section className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-semibold text-slate-900">
-              สรุปภาพรวมเนื้อหาตามหัวข้อ
+            <h2 className="font-display text-xl font-semibold text-slate-900">
+              Content Intelligence
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              ใช้หมวดหมู่และผลวิเคราะห์ที่บันทึกไว้ใน Firestore
+            <p className="text-sm text-slate-600 mt-1">
+              วิเคราะห์เนื้อหาและรูปแบบการสื่อสารขององค์การบริหารส่วนตำบลท่าตูม
             </p>
           </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-          <div className="lg:col-span-4 p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500">
-                หัวข้อที่มีการโพสต์มากที่สุด
+          <div className="text-xs text-slate-500 sm:text-right">
+            <p className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-600">
+              <BarChart3 className="h-3.5 w-3.5" />
+              PostgreSQL Backend API
+            </p>
+            {data && (
+              <p className="mt-2 tabular-nums">
+                หน้า {data.filters.page} จาก {Math.max(data.contentPosts.pagination.totalPages, 1)} ·{' '}
+                {formatNumber(data.filters.limit)} โพสต์/หน้า
               </p>
-              <p className="mt-2 font-display text-xl font-bold text-slate-900">
-                {topCategory ? topCategory.categoryName : '-'}
-              </p>
-            </div>
-            <div className="mt-4 pt-3 border-t border-slate-200 flex items-baseline justify-between text-xs">
-              <span className="text-slate-600">ปริมาณโพสต์ในหมวดนี้</span>
-              <span className="font-semibold text-blue-700 tabular-nums text-sm">
-                {topCategory ? `${topCategory.count} โพสต์ (${topCategory.percentage}%)` : '-'}
-              </span>
-            </div>
+            )}
           </div>
+        </div>
+      </section>
 
-          <div className="lg:col-span-8 p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-                <Tags className="h-4 w-4 text-blue-600" />
-                สรุปภาพรวมเนื้อหาภาษาไทย
+      {viewState === 'loading' && (
+        <div
+          role="status"
+          className="rounded-xl border border-blue-200 bg-blue-50 px-5 py-6 text-center text-sm text-blue-800"
+        >
+          กำลังโหลดข้อมูล Content Intelligence จาก PostgreSQL Backend API...
+        </div>
+      )}
+
+      {viewState === 'error' && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-6 text-center text-sm text-amber-900"
+        >
+          <p>โหลดข้อมูล Content Intelligence จาก Backend API ไม่สำเร็จ: {error}</p>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-medium hover:bg-amber-100"
+          >
+            ลองโหลดอีกครั้ง
+          </button>
+        </div>
+      )}
+
+      {viewState === 'idle' && (
+        <div
+          role="status"
+          className="rounded-xl border border-slate-200 bg-white px-5 py-10 text-center text-sm text-slate-600"
+        >
+          ยังไม่ได้โหลดข้อมูล Content Intelligence จาก PostgreSQL Backend API
+        </div>
+      )}
+
+      {viewState === 'empty' && (
+        <div
+          role="status"
+          className="rounded-xl border border-slate-200 bg-white px-5 py-10 text-center text-sm text-slate-600"
+        >
+          ยังไม่มีข้อมูลโพสต์สำหรับวิเคราะห์เนื้อหาจาก PostgreSQL Backend API
+        </div>
+      )}
+
+      {viewState === 'success' && data && (
+        <>
+          {/* A. Content Overview KPI */}
+          <section
+            aria-label="Content Overview"
+            className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
+          >
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500">จำนวนโพสต์ทั้งหมด</p>
+                <FileText className="h-4 w-4 text-slate-400" />
               </div>
-              <p className="mt-2 text-sm text-slate-700 leading-relaxed">
-                {narrativeThaiSummary}
+              <p className="mt-2 font-display text-3xl font-bold text-slate-900 tabular-nums">
+                {formatNumber(data.overview.totalPosts)}
+              </p>
+              <p className="mt-2 text-xs text-slate-500">จาก posts ใน PostgreSQL</p>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500">โพสต์ที่วิเคราะห์แล้ว</p>
+                <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+              </div>
+              <p className="mt-2 font-display text-3xl font-bold text-emerald-700 tabular-nums">
+                {formatNumber(data.overview.analyzedPosts)}
+              </p>
+              <p className="mt-2 text-xs text-slate-500">analysis_status = completed</p>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500">โพสต์ที่รอวิเคราะห์</p>
+                <Clock className="h-4 w-4 text-amber-500" />
+              </div>
+              <p className="mt-2 font-display text-3xl font-bold text-amber-700 tabular-nums">
+                {formatNumber(data.overview.pendingPosts)}
+              </p>
+              <p className="mt-2 text-xs text-slate-500">
+                {data.overview.failedPosts > 0
+                  ? `ไม่สำเร็จ ${formatNumber(data.overview.failedPosts)} โพสต์`
+                  : 'ยังไม่มีผลวิเคราะห์ใน post_analysis'}
               </p>
             </div>
-            <p className="mt-3 text-xs text-slate-500 tabular-nums">
-              ผลวิเคราะห์จาก Firestore {formatNumber(scopedPosts.length)} โพสต์ในหน้าที่โหลด (สูงสุด 50 รายการ)
-            </p>
-          </div>
-        </div>
-      </section>
 
-      {/* Charts: Category Counts & Category Trends */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
-          <div className="pb-4 border-b border-slate-100">
-            <h3 className="font-display text-base font-semibold text-slate-900">
-              จำนวนโพสต์ในแต่ละหมวดหมู่
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              เปรียบเทียบข้อมูลตามหมวดหมู่ที่มีใน Firestore
-            </p>
-          </div>
-          <div className="mt-4 h-80">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={categoryStats}
-                layout="vertical"
-                margin={{ top: 4, right: 20, left: 10, bottom: 4 }}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500">จำนวนหมวดหมู่ที่พบ</p>
+                <Layers className="h-4 w-4 text-blue-500" />
+              </div>
+              <p className="mt-2 font-display text-3xl font-bold text-blue-700 tabular-nums">
+                {formatNumber(data.overview.categoriesFound)}
+              </p>
+              <p className="mt-2 text-xs text-slate-500">หมวดหมู่ที่มีโพสต์ในขอบเขตนี้</p>
+            </div>
+          </section>
+
+          {/* B. Topic Distribution */}
+          <section className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
+              <div className="pb-4 border-b border-slate-100">
+                <h3 className="font-display text-base font-semibold text-slate-900">
+                  Topic Distribution
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  จำนวนโพสต์แยกตามหมวดหมู่ เรียงจากมากไปน้อย
+                </p>
+              </div>
+              {distribution.length === 0 ? (
+                <p className="mt-6 text-center text-sm text-slate-500">
+                  ยังไม่มีข้อมูลหมวดหมู่สำหรับแสดงการกระจายตัว
+                </p>
+              ) : (
+                <>
+                  <div className="mt-4 h-80">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={distribution}
+                        layout="vertical"
+                        margin={{ top: 4, right: 20, left: 10, bottom: 4 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" horizontal={false} />
+                        <XAxis
+                          type="number"
+                          allowDecimals={false}
+                          tick={{ fontSize: 12, fill: '#64748B' }}
+                          axisLine={{ stroke: '#E2E8F0' }}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          type="category"
+                          dataKey="categoryName"
+                          width={175}
+                          tick={{ fontSize: 11, fill: '#334155' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          formatter={(value) => [`${value ?? 0} โพสต์`, 'จำนวน']}
+                          contentStyle={{
+                            borderRadius: 8,
+                            border: '1px solid #E2E8F0',
+                            fontSize: 12,
+                          }}
+                        />
+                        <Bar dataKey="count" radius={[0, 6, 6, 0]} barSize={18}>
+                          {distribution.map((entry) => (
+                            <Cell key={entry.categoryId ?? entry.categoryName} fill={entry.color} />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                  <ul className="mt-4 divide-y divide-slate-100 text-sm">
+                    {distribution.map((category) => (
+                      <li
+                        key={category.categoryId ?? category.categoryName}
+                        className="flex items-center justify-between gap-3 py-2"
+                      >
+                        <span className="flex items-center gap-2 text-slate-700 min-w-0">
+                          <span
+                            className="h-2.5 w-2.5 rounded-xs shrink-0"
+                            style={{ backgroundColor: category.color }}
+                          />
+                          <span className="truncate">{category.categoryName}</span>
+                        </span>
+                        <span className="text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                          {formatNumber(category.count)} โพสต์ · {category.percentage}%
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </div>
+
+            {/* C. Top Topics: Categories vs AI-Derived Topics */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
+              <div className="pb-4 border-b border-slate-100">
+                <h3 className="font-display text-base font-semibold text-slate-900">
+                  Top Topics
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  แยก Top Categories ที่กำหนดจาก Category Taxonomy ออกจาก AI-Derived Topics อย่างชัดเจน
+                </p>
+              </div>
+
+              <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                  <h4 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                    <Tags className="h-4 w-4 text-blue-600" />
+                    Top Categories
+                  </h4>
+                  <p className="mt-1 text-xs text-slate-500">
+                    หมวดหมู่โพสต์จาก categories (ไม่ใช่หัวข้อจาก AI)
+                  </p>
+                  {topCategories.length === 0 ? (
+                    <p className="mt-4 text-xs text-slate-500">ยังไม่มีหมวดหมู่ที่มีโพสต์</p>
+                  ) : (
+                    <ol className="mt-3 space-y-2">
+                      {topCategories.map((category, index) => (
+                        <li
+                          key={category.categoryId ?? category.categoryName}
+                          className="flex items-start justify-between gap-2 text-sm"
+                        >
+                          <span className="flex items-start gap-2 min-w-0">
+                            <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 tabular-nums">
+                              {index + 1}
+                            </span>
+                            <span className="truncate text-slate-700">{category.categoryName}</span>
+                          </span>
+                          <span className="text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                            {formatNumber(category.count)} โพสต์ · {category.percentage}%
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-dashed border-slate-300 bg-white p-4">
+                  <h4 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                    <Info className="h-4 w-4 text-slate-500" />
+                    AI-Derived Topics
+                  </h4>
+                  <p className="mt-1 text-xs text-slate-500">
+                    หัวข้อที่สกัดโดย AI จาก post_analysis (ไม่ใช่ Category)
+                  </p>
+                  <p className="mt-4 text-sm text-slate-600">
+                    ยังไม่มีข้อมูลหัวข้อจาก AI
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    ยังไม่มีฟิลด์หัวข้อที่สกัดโดย AI ใน post_analysis จึงไม่นำ Category หรือ Keyword
+                    มาแสดงแทนหัวข้อจาก AI
+                  </p>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* D. Keyword Insights */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
+            <div className="pb-4 border-b border-slate-100">
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Keyword Insights
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                คำสำคัญและความถี่จาก post_analysis.keywords ของโพสต์ที่วิเคราะห์แล้ว
+              </p>
+            </div>
+
+            {keywords.length === 0 ? (
+              <div
+                role="status"
+                className="mt-5 rounded-xl border border-slate-200 bg-slate-50 px-5 py-10 text-center"
               >
-                <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" horizontal={false} />
-                <XAxis
-                  type="number"
-                  allowDecimals={false}
-                  tick={{ fontSize: 12, fill: '#64748B' }}
-                  axisLine={{ stroke: '#E2E8F0' }}
-                  tickLine={false}
-                />
-                <YAxis
-                  type="category"
-                  dataKey="categoryName"
-                  width={175}
-                  tick={{ fontSize: 11, fill: '#334155' }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip
-                  formatter={(value) => [`${value ?? 0} โพสต์`, 'จำนวน']}
-                  contentStyle={{
-                    borderRadius: 8,
-                    border: '1px solid #E2E8F0',
-                    fontSize: 12,
-                  }}
-                />
-                <Bar dataKey="count" radius={[0, 6, 6, 0]} barSize={18}>
-                  {categoryStats.map((entry) => (
-                    <Cell key={entry.id} fill={entry.color} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
+                <Hash className="mx-auto h-6 w-6 text-slate-400" />
+                <p className="mt-2 text-sm font-medium text-slate-700">
+                  ยังไม่มีข้อมูลวิเคราะห์เนื้อหา
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  ยังไม่มีคำสำคัญจาก post_analysis.keywords ในขอบเขตข้อมูลนี้
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div>
+                  <p className="text-xs font-medium text-slate-500 mb-2">
+                    คำสำคัญที่พบบ่อย (ความถี่ = จำนวนโพสต์)
+                  </p>
+                  <ul className="space-y-2.5">
+                    {keywords.map((keyword) => (
+                      <li key={keyword.keyword}>
+                        <div className="flex items-center justify-between gap-2 text-sm">
+                          <span className="text-slate-700 truncate">{keyword.keyword}</span>
+                          <span className="text-xs font-semibold text-slate-600 tabular-nums shrink-0">
+                            {formatNumber(keyword.postCount)} โพสต์
+                          </span>
+                        </div>
+                        <div className="mt-1 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-blue-500"
+                            style={{
+                              width: `${keywordMax > 0 ? Math.max((keyword.postCount / keywordMax) * 100, 4) : 0}%`,
+                            }}
+                          />
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                {categoryKeywords.length > 0 && (
+                  <div>
+                    <p className="text-xs font-medium text-slate-500 mb-2">
+                      คำสำคัญรายหมวดหมู่
+                    </p>
+                    <ul className="space-y-3">
+                      {categoryKeywords.map((category) => (
+                        <li
+                          key={category.categoryId ?? category.categoryName}
+                          className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2"
+                        >
+                          <p className="text-xs font-medium text-slate-700">
+                            {category.categoryName}
+                          </p>
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {category.topKeywords.map((keyword) => (
+                              <span
+                                key={`${category.categoryName}-${keyword}`}
+                                className="rounded-full bg-white border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600"
+                              >
+                                {keyword}
+                              </span>
+                            ))}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
-          <div className="pb-4 border-b border-slate-100">
-            <h3 className="font-display text-base font-semibold text-slate-900">
-              แนวโน้มหัวข้อยอดนิยม 5 อันดับแรก
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              แนวโน้มจากโพสต์ที่โหลดและมีผลวิเคราะห์จริง
-            </p>
-          </div>
-          <div className="mt-4 h-80">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart
-                data={top5CategoryTrend.rows}
-                margin={{ top: 8, right: 16, left: -12, bottom: 4 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
-                <XAxis
-                  dataKey="month"
-                  tick={{ fontSize: 12, fill: '#64748B' }}
-                  axisLine={{ stroke: '#E2E8F0' }}
-                  tickLine={false}
-                />
-                <YAxis
-                  allowDecimals={false}
-                  tick={{ fontSize: 12, fill: '#64748B' }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip
-                  contentStyle={{
-                    borderRadius: 8,
-                    border: '1px solid #E2E8F0',
-                    fontSize: 12,
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
-                {top5CategoryTrend.top5.map((cat) => (
-                  <Line
-                    key={cat.id}
-                    type="monotone"
-                    dataKey={cat.categoryName}
-                    stroke={cat.color}
-                    strokeWidth={2}
-                    dot={{ r: 3 }}
-                  />
-                ))}
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </section>
-
-
-      {/* Firestore Category Breakdown Table */}
-      <section className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200">
-          <h3 className="font-display text-base font-semibold text-slate-900">
-            ตารางสรุปหมวดหมู่จาก Firestore
-          </h3>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600">
-                <th className="py-3 pl-5 pr-3">หมวดหมู่</th>
-                <th className="py-3 px-3">คำอธิบายขอบเขตเนื้อหา</th>
-                <th className="py-3 px-3 text-right whitespace-nowrap">จำนวนโพสต์</th>
-                <th className="py-3 px-3 text-right whitespace-nowrap">สัดส่วน</th>
-                <th className="py-3 px-3 text-right whitespace-nowrap">Like เฉลี่ย</th>
-                <th className="py-3 pl-3 pr-5">คำสำคัญที่พบบ่อย</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
-              {categoryStats.map((cat) => (
-                <tr key={cat.id} className="hover:bg-slate-50/70">
-                  <td className="py-3 pl-5 pr-3 font-medium text-slate-900 whitespace-nowrap">
-                    <span className="inline-flex items-center gap-2">
-                      <span
-                        className="h-2.5 w-2.5 rounded-xs shrink-0"
-                        style={{ backgroundColor: cat.color }}
+          {/* E. Content Trend (daily & monthly from PostgreSQL) */}
+          <section className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
+              <div className="pb-4 border-b border-slate-100">
+                <h3 className="font-display text-base font-semibold text-slate-900">
+                  Content Trend — รายวัน
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  จำนวนโพสต์ทั้งหมดและโพสต์ที่วิเคราะห์แล้วแยกตามวัน (Asia/Bangkok)
+                </p>
+              </div>
+              {dailyTrend.length === 0 ? (
+                <p className="mt-6 text-center text-sm text-slate-500">
+                  ยังไม่มีข้อมูลแนวโน้มรายวัน
+                </p>
+              ) : (
+                <div className="mt-4 h-72">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={dailyTrend} margin={{ top: 8, right: 16, left: -12, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fontSize: 11, fill: '#64748B' }}
+                        axisLine={{ stroke: '#E2E8F0' }}
+                        tickLine={false}
                       />
-                      {cat.categoryName}
-                    </span>
-                  </td>
-                  <td className="py-3 px-3 text-xs text-slate-600">
-                    {cat.description}
-                  </td>
-                  <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-900">
-                    {formatNumber(cat.count)}
-                  </td>
-                  <td className="py-3 px-3 text-right tabular-nums text-slate-600">
-                    {cat.percentage}%
-                  </td>
-                  <td className="py-3 px-3 text-right tabular-nums text-slate-700">
-                    {formatNumber(cat.avgLikes)}
-                  </td>
-                  <td className="py-3 pl-3 pr-5 text-xs text-slate-600">
-                    {cat.topKeywords.length > 0 ? cat.topKeywords.join(', ') : '-'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                      <YAxis
+                        allowDecimals={false}
+                        tick={{ fontSize: 12, fill: '#64748B' }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          borderRadius: 8,
+                          border: '1px solid #E2E8F0',
+                          fontSize: 12,
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <Line
+                        type="monotone"
+                        dataKey="totalPosts"
+                        name="โพสต์ทั้งหมด"
+                        stroke="#2563EB"
+                        strokeWidth={2}
+                        dot={{ r: 3 }}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="analyzedPosts"
+                        name="วิเคราะห์แล้ว"
+                        stroke="#059669"
+                        strokeWidth={2}
+                        dot={{ r: 3 }}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
+              <div className="pb-4 border-b border-slate-100">
+                <h3 className="font-display text-base font-semibold text-slate-900">
+                  Content Trend — รายเดือน
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  จำนวนโพสต์ทั้งหมดและโพสต์ที่วิเคราะห์แล้วแยกตามเดือน (Asia/Bangkok)
+                </p>
+              </div>
+              {monthlyTrend.length === 0 ? (
+                <p className="mt-6 text-center text-sm text-slate-500">
+                  ยังไม่มีข้อมูลแนวโน้มรายเดือน
+                </p>
+              ) : (
+                <div className="mt-4 h-72">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={monthlyTrend} margin={{ top: 8, right: 16, left: -12, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fontSize: 11, fill: '#64748B' }}
+                        axisLine={{ stroke: '#E2E8F0' }}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        allowDecimals={false}
+                        tick={{ fontSize: 12, fill: '#64748B' }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          borderRadius: 8,
+                          border: '1px solid #E2E8F0',
+                          fontSize: 12,
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <Line
+                        type="monotone"
+                        dataKey="totalPosts"
+                        name="โพสต์ทั้งหมด"
+                        stroke="#2563EB"
+                        strokeWidth={2}
+                        dot={{ r: 3 }}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="analyzedPosts"
+                        name="วิเคราะห์แล้ว"
+                        stroke="#059669"
+                        strokeWidth={2}
+                        dot={{ r: 3 }}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* F. Content Analysis Table (paginated) */}
+          <section className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-semibold text-slate-900">
+                  Content Analysis Table
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  รายการโพสต์แบบแบ่งหน้า พร้อมสถานะการวิเคราะห์จาก post_analysis
+                </p>
+              </div>
+              <p className="text-xs text-slate-500 tabular-nums">
+                ทั้งหมด {formatNumber(data.contentPosts.pagination.totalItems)} โพสต์
+              </p>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600">
+                    <th className="py-3 pl-5 pr-3 whitespace-nowrap">วันที่เผยแพร่</th>
+                    <th className="py-3 px-3">ข้อความโพสต์</th>
+                    <th className="py-3 px-3 whitespace-nowrap">หมวดหมู่</th>
+                    <th className="py-3 px-3 whitespace-nowrap">สถานะการวิเคราะห์</th>
+                    <th className="py-3 pl-3 pr-5 text-right whitespace-nowrap">รายละเอียด</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {data.contentPosts.items.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-5 py-10 text-center text-sm text-slate-500">
+                        ไม่พบโพสต์ในหน้านี้
+                      </td>
+                    </tr>
+                  ) : (
+                    data.contentPosts.items.map((post) => {
+                      const excerpt =
+                        post.messageExcerpt.length > 0
+                          ? `${post.messageExcerpt}${post.messageLength > post.messageExcerpt.length ? '…' : ''}`
+                          : '—';
+                      return (
+                        <tr key={post.id} className="hover:bg-slate-50/70 align-top">
+                          <td className="py-3 pl-5 pr-3 text-xs text-slate-600 whitespace-nowrap tabular-nums">
+                            {formatThaiDate(post.createdTime)}
+                          </td>
+                          <td className="py-3 px-3 min-w-[240px] max-w-xl">
+                            <p className="text-sm text-slate-700 line-clamp-2" title={excerpt}>
+                              {excerpt}
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
+                              Post ID: {post.postId}
+                            </p>
+                          </td>
+                          <td className="py-3 px-3 text-xs text-slate-600 whitespace-nowrap">
+                            {post.categoryName ?? 'ยังไม่จัดหมวด'}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <span
+                              title={`analysis_status: ${post.analysisStatus}`}
+                              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                post.analyzed
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-amber-50 text-amber-700 border border-amber-200'
+                              }`}
+                            >
+                              {post.analyzed ? 'Analyzed' : 'Pending Analysis'}
+                            </span>
+                          </td>
+                          <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap">
+                            {post.permalinkUrl ? (
+                              <a
+                                href={post.permalinkUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline"
+                              >
+                                ดูรายละเอียดโพสต์
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </a>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled
+                                className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 cursor-not-allowed"
+                              >
+                                ดูรายละเอียดโพสต์
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-2">
+              <p className="text-xs text-slate-500 tabular-nums">
+                หน้า {data.contentPosts.pagination.page} /{' '}
+                {Math.max(data.contentPosts.pagination.totalPages, 1)} · แสดง{' '}
+                {formatNumber(data.contentPosts.items.length)} จาก{' '}
+                {formatNumber(data.contentPosts.pagination.totalItems)} โพสต์
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onPageChange(data.contentPosts.pagination.page - 1)}
+                  disabled={!data.contentPosts.pagination.hasPreviousPage || isLoading}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  ก่อนหน้า
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPageChange(data.contentPosts.pagination.page + 1)}
+                  disabled={!data.contentPosts.pagination.hasNextPage || isLoading}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  ถัดไป
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </section>
+        </>
+      )}
     </div>
   );
 }

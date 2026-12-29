@@ -27,6 +27,7 @@ export function mapPostApiToPost(post: PostApiDto): Post {
     id: post.id,
     postId: post.postId,
     pageId: post.pageId,
+    pageName: post.pageName,
     message: post.message ?? '',
     postType,
     // Backend derives this as 0/1 from media_url presence, not attachment count.

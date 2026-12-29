@@ -4,51 +4,17 @@ import type {
   CategoriesApiResponse,
   DashboardApiResponse,
   HealthApiData,
+  ManualSyncStatusData,
   PostsApiResponse,
   PostsQueryParams,
   ReportsApiResponse,
   ReportsQueryParams,
+  SavedReportDetailApiResponse,
+  SavedReportsApiResponse,
+  SavedReportsQueryParams,
   TopicsApiResponse,
   TopicsQueryParams,
 } from '../types/api';
-
-export interface FutureBackendEndpointSpec {
-  method: 'GET' | 'POST';
-  path: string;
-  purpose: string;
-  sparkOptimization: string;
-}
-
-/**
- * Retained for the existing Settings screen. These are future write/AI workflows,
- * not routes currently implemented by the Express read API.
- */
-export const FUTURE_BACKEND_ENDPOINTS: FutureBackendEndpointSpec[] = [
-  {
-    method: 'POST',
-    path: '/api/sync/{pageId}',
-    purpose: 'ดึงโพสต์จาก Meta Graph API แล้วบันทึกลงฐานข้อมูล',
-    sparkOptimization: 'ตรวจ Post ID ซ้ำก่อนเขียน และข้ามเอกสารที่ไม่มีการเปลี่ยนแปลง',
-  },
-  {
-    method: 'POST',
-    path: '/api/analysis/pending',
-    purpose: 'ให้ Ollama วิเคราะห์เฉพาะโพสต์ที่ยังไม่ผ่านการวิเคราะห์',
-    sparkOptimization: 'จำกัด Batch และไม่ประมวลผลซ้ำกับโพสต์ที่วิเคราะห์แล้ว',
-  },
-  {
-    method: 'POST',
-    path: '/api/maintenance/retention-cleanup',
-    purpose: 'จัดการข้อมูลตามนโยบาย Retention ใน Backend',
-    sparkOptimization: 'ทำงานตามรอบที่กำหนดโดย Backend',
-  },
-  {
-    method: 'GET',
-    path: '/api/health',
-    purpose: 'สถานะบริการ Meta และ Ollama (ยังไม่มีใน Read API ปัจจุบัน)',
-    sparkOptimization: 'ไม่เรียกอ่านฐานข้อมูลโดยไม่จำเป็น',
-  },
-];
 
 export interface ApiRequestOptions {
   signal?: AbortSignal;
@@ -180,6 +146,50 @@ export function createApiClient(options: ApiClientOptions = {}) {
     return body as unknown as ApiSuccessEnvelope<T>;
   }
 
+  async function post<T>(path: string, body: unknown = {}, requestOptions: ApiRequestOptions = {}): Promise<ApiSuccessEnvelope<T>> {
+    const url = `${resolveApiBaseUrl(options.baseUrl)}${path}`;
+    let response: Response;
+    try {
+      response = await fetcher(url, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify(body ?? {}),
+        signal: requestOptions.signal,
+      });
+    } catch (error) {
+      if (isAbortError(error) || requestOptions.signal?.aborted) {
+        throw new ApiClientError('aborted', 'API request was cancelled.');
+      }
+      throw new ApiClientError('network', 'Could not reach the Backend API.');
+    }
+
+    let parsedBody: unknown;
+    try {
+      parsedBody = await response.json();
+    } catch {
+      if (!response.ok) {
+        throw new ApiClientError('http', `Backend API returned HTTP ${response.status}.`, response.status, 'HTTP_ERROR');
+      }
+      throw new ApiClientError('response', 'Backend API returned invalid JSON.', response.status, 'INVALID_JSON');
+    }
+
+    if (!response.ok) {
+      const apiError = errorFromEnvelope(parsedBody);
+      throw new ApiClientError(
+        'http',
+        apiError?.message ?? `Backend API returned HTTP ${response.status}.`,
+        response.status,
+        apiError?.code ?? 'HTTP_ERROR'
+      );
+    }
+
+    if (!isRecord(parsedBody) || parsedBody.success !== true || !('data' in parsedBody)) {
+      throw new ApiClientError('response', 'Backend API returned an unexpected response envelope.', response.status, 'INVALID_ENVELOPE');
+    }
+
+    return parsedBody as unknown as ApiSuccessEnvelope<T>;
+  }
+
   return {
     getHealth: (requestOptions?: ApiRequestOptions) => get<HealthApiData>('/health', {}, requestOptions),
     getCategories: (requestOptions?: ApiRequestOptions) => get<CategoriesApiResponse['data']>('/categories', {}, requestOptions),
@@ -191,6 +201,22 @@ export function createApiClient(options: ApiClientOptions = {}) {
       get<TopicsApiResponse['data']>('/topics', params, requestOptions) as Promise<TopicsApiResponse>,
     getReports: (params: ReportsQueryParams = {}, requestOptions?: ApiRequestOptions) =>
       get<ReportsApiResponse['data']>('/reports', params, requestOptions) as Promise<ReportsApiResponse>,
+    getSavedReports: (params: SavedReportsQueryParams = {}, requestOptions?: ApiRequestOptions) =>
+      get<SavedReportsApiResponse['data']>('/reports/saved', params, requestOptions) as Promise<SavedReportsApiResponse>,
+    getSavedReportDetail: (id: string, requestOptions?: ApiRequestOptions) =>
+      get<SavedReportDetailApiResponse['data']>(
+        `/reports/saved/${encodeURIComponent(id)}`,
+        {},
+        requestOptions
+      ) as Promise<SavedReportDetailApiResponse>,
+    getManualSyncStatus: (requestOptions?: ApiRequestOptions) =>
+      get<ManualSyncStatusData>('/sync/manual/status', {}, requestOptions),
+    startManualSync: (requestOptions?: ApiRequestOptions) =>
+      post<ManualSyncStatusData>('/sync/manual/start', {}, requestOptions),
+    pauseManualSync: (requestOptions?: ApiRequestOptions) =>
+      post<ManualSyncStatusData>('/sync/manual/pause', {}, requestOptions),
+    cancelManualSync: (requestOptions?: ApiRequestOptions) =>
+      post<ManualSyncStatusData>('/sync/manual/cancel', {}, requestOptions),
   };
 }
 
@@ -202,3 +228,9 @@ export const getPosts = apiClient.getPosts;
 export const getDashboard = apiClient.getDashboard;
 export const getTopics = apiClient.getTopics;
 export const getReports = apiClient.getReports;
+export const getSavedReports = apiClient.getSavedReports;
+export const getSavedReportDetail = apiClient.getSavedReportDetail;
+export const getManualSyncStatus = apiClient.getManualSyncStatus;
+export const startManualSync = apiClient.startManualSync;
+export const pauseManualSync = apiClient.pauseManualSync;
+export const cancelManualSync = apiClient.cancelManualSync;
